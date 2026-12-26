@@ -58,6 +58,11 @@ $B mount -t tmpfs -o size=96m rw /rw; $B mkdir /rw/up /rw/work
 $B mount -t overlay -o lowerdir=/ro,upperdir=/rw/up,workdir=/rw/work overlay /new || give_up "no overlay"
 for d in proc sys dev; do $B mkdir -p /new/$d; $B mount --rbind /$d /new/$d; done
 $B mount -t tmpfs -o mode=755 run /new/run; $B mount -t tmpfs -o mode=1777 tmp /new/tmp
+# the kernel looks for firmware and for modprobe here, not in the system it runs
+echo -n /new/lib/firmware > /sys/module/firmware_class/parameters/path
+printf '#!%s sh\nexec %s chroot /new /sbin/modprobe "$@"\n' $B $B > /glassine/modprobe; $B chmod 755 /glassine/modprobe
+echo /glassine/modprobe > /proc/sys/kernel/modprobe
+[ -f /new/lib/modules/$($B uname -r)/modules.dep ] || say "NO MODULES for this kernel in the system: no touch, no Wi-Fi"
 say "system mounted"
 
 . /glassine/panel.sh

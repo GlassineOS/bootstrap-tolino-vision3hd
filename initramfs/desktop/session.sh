@@ -6,7 +6,8 @@ step() { echo "== $(cut -d' ' -f1 /proc/uptime) $*"; echo "glassine: $*" > /dev/
 hostname reader
 mkdir -p /run/dbus /run/user /var/log /etc/glassine/sway.d /run/glassine /root/.ssh
 cp /run/authorized_keys /root/.ssh/ 2>/dev/null; chmod 700 /root/.ssh
-modprobe evdev; [ "$1" = 1 ] && modprobe ektf2127
+modprobe evdev || step "NO evdev: sway will find no input"
+[ "$1" = 1 ] && modprobe ektf2127
 udevd --daemon; udevadm trigger --action=add; udevadm settle -t 20
 step "devices ready"
 dropbear -R -s -E -p 22
@@ -26,10 +27,10 @@ else
 	echo 'export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1' >> /etc/profile.d/reader.sh
 	printf 'output * mode 1448x1072 transform 270 scale 2.65 bg #ffffff solid_color\n' > /etc/glassine/sway.d/reader.conf
 fi
-# 300 dots per inch: the panel's driver doesn't tell its size yet
+# 300 dots per inch, for the emulator: the panel's driver tells its size
 H=$(getent passwd reader | cut -d: -f6)
 mkdir -p "$H/.config/glassine"
-printf '11.811 Unknown-1\n11.811 HEADLESS-1\n' > "$H/.config/glassine/output-density"
+printf '11.811 HEADLESS-1\n' > "$H/.config/glassine/output-density"
 chown -R reader:reader "$H/.config"
 rm -f /etc/NetworkManager/dispatcher.d/*pkgindex   # there is no network to refresh from
 step "session starts"

@@ -3,7 +3,7 @@
 **Feature Branch**: `001-backup`
 **Created**: 2026-12-26
 **Status**: Draft (the maintainer has not read it yet)
-**Input**: "Before we change anything on the reader, get a full copy of its storage, without writing to it."
+**Input**: A complete copy of the storage before anything on the reader is changed.
 
 ## Context
 

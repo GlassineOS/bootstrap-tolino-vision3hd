@@ -3,7 +3,7 @@
 **Feature Branch**: `002-boot-from-memory`
 **Created**: 2026-12-26
 **Status**: Draft (the maintainer has not read it yet)
-**Input**: "Start a current Linux kernel on the reader without installing it, and draw on the panel."
+**Input**: A current Linux kernel on the reader without installing it, and a first picture on the panel.
 
 ## Context
 
@@ -62,10 +62,8 @@ power, **Then** the reader starts its own system as before.
 
 | Contract | Owned / consumed | Version | Spec location |
 |---|---|---|---|
-| Kernel, device tree and driver changes | consumed (GlassineOS/linux, branch `glassine/imx6sl-7.1`) | not pinned yet | that repository |
+| Kernel, device tree and driver changes | consumed (GlassineOS/linux, branch `glassine/imx6sl-7.1`) | `c1e1ac327107` | that repository |
 | Panel values file | owned | 1 (unversioned draft) | `001-backup` |
-
-[NEEDS CLARIFICATION: which commit of the kernel branch this repository pins.]
 
 ## Device scope and risk
 

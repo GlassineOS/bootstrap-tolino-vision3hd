@@ -15,7 +15,7 @@ report() { # $1 = image file
   { echo TOLINO-STATUS; $B uname -a; $B cat /proc/device-tree/model; echo; $B cat /proc/cmdline /proc/meminfo /proc/partitions /proc/interrupts
     for f in /sys/class/regulator/*/name /sys/bus/i2c/devices/*/name /sys/class/udc/*/uevent /sys/class/thermal/*/type /sys/class/thermal/*/temp; do [ -f $f ] && echo "$f $($B cat $f | $B head -n 1)"; done
     $B cat /sys/kernel/debug/regulator/regulator_summary /sys/kernel/debug/devices_deferred /sys/kernel/debug/pm_genpd/pm_genpd_summary /sys/kernel/debug/clk/epdc_pix/clk_rate 2>/dev/null
-    echo DMESG; $B dmesg; echo TOLINO-END; } > /tmp/status.txt 2>&1
+    echo DMESG; $B dmesg; echo TOLINO-END; } 2>&1 | $B sed 's/serialno=[^ ]*/serialno=<redacted>/g' > /tmp/status.txt
   $B dd if=/tmp/status.txt of=$1 conv=notrunc 2>/dev/null
 }
 
@@ -43,7 +43,7 @@ panel_values() {
 }
 vcom_matches() {
   # the chip's own VCOM must be what the maker's kernel found on this unit
-  $B dmesg | $B grep -qF "glassine: chip VCOM before setup: $CHIP mV (" || { refuse "chip VCOM before setup is not this unit's value"; return 1; }
+  $B dmesg | $B grep -qF ": chip VCOM before setup: $CHIP mV (" || { refuse "chip VCOM before setup is not this unit's value"; return 1; }
 }
 # panel-values-end
 

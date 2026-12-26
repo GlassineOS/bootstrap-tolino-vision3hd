@@ -83,7 +83,7 @@ class PictureRefuses(unittest.TestCase):
 
     def test_accepts_only_the_units_own_value(self):
         panel = "vcom_chip_mv 600\nvcom_drive_mv 710\nwaveform_size 64\n"
-        line = "tps65185: glassine: chip VCOM before setup: %d mV (VCOM2=00)"
+        line = "tps65185 1-0068: chip VCOM before setup: %d mV (VCOM2=00)"
         self.assertIn("ACCEPTED", self.check(panel, line % 600))
         self.assertIn("REFUSED", self.check(panel, line % 610))
         self.assertIn("REFUSED", self.check(panel, line % 1600))

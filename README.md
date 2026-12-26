@@ -22,7 +22,7 @@ picture. **Nothing here installs anything yet.**
 | Step | State |
 |---|---|
 | Backup of the whole storage | Ran once with manual steps: the storage was read twice and both reads were identical. `tolino-backup` itself: host tests only. |
-| Start of Linux 7.1.10 from memory | Ran once. The start script is unchanged. The tools and the published device tree are newer and **untested on a device**. |
+| Start of Linux 7.1.10 from memory | Ran once. Since then the start script only hides the serial number in its report. The tools and the published device tree are newer and **untested on a device**. |
 | Test picture on the panel | Appeared once. Afterwards the start script and the build were changed to take the panel values from your own reader; this version is **untested on a device**. |
 | `tolino-info`, `tolino-boot` | Host tests only. Which variables the bootloader answers is read from its binary, not tried. |
 | Restoring a backup | **Not there.** Nothing here can write to the reader. |
@@ -114,13 +114,12 @@ You also need an ARM cross compiler (`arm-linux-gnueabihf-gcc`), `make`, `bc`,
   repository**. It is branch `glassine/imx6sl-7.1` of
   [GlassineOS/linux](https://github.com/GlassineOS/linux). Keep that tree clean:
   the build writes to its own folder.
-- The base configuration is postmarketOS's
-  `config-postmarketos-imx-ereader.armv7` (package
-  `linux-postmarketos-imx-ereader` in pmaports). `initramfs/kernel.config` lists
-  what we set on top.
+- The configuration is `glassine_imx6sl_defconfig` in that tree. It starts from the
+  one postmarketOS uses for this kernel. `initramfs/kernel.config` lists the
+  settings these images depend on; the build stops if one is missing.
 
 ```sh
-initramfs/build first --kernel ../linux --config config-postmarketos-imx-ereader.armv7 \
+initramfs/build first --kernel ../linux --config ../linux/arch/arm/configs/glassine_imx6sl_defconfig \
     --out ~/tolino/first
 ```
 
@@ -142,8 +141,8 @@ Find its name with `lsblk -o NAME,SIZE,TRAN`, then read it:
 sudo head -c 1M /dev/sdX | tr -d '\0' > ~/tolino/first.txt
 ```
 
-The page holds your serial number. Remove it before you share anything. The
-reader restarts its own system after 10 minutes.
+The serial number is left out of the page, but look through it before you share
+it: it is your reader's log. The reader restarts its own system after 10 minutes.
 
 ### 5. Draw the test picture
 
@@ -151,7 +150,7 @@ This is the step that powers the panel. Read [Read this first](#read-this-first)
 again.
 
 ```sh
-initramfs/build picture --kernel ../linux --config config-postmarketos-imx-ereader.armv7 \
+initramfs/build picture --kernel ../linux --config ../linux/arch/arm/configs/glassine_imx6sl_defconfig \
     --panel ~/tolino/emmc.img.panel.json --backup ~/tolino/emmc.img --out ~/tolino/picture
 tools/tolino-boot ~/tolino/picture/picture.zImage ~/tolino/picture/picture.dtb \
     --panel ~/tolino/emmc.img.panel.json
@@ -204,7 +203,7 @@ This stands on other people's work:
   the kernel branch builds.
 - **postmarketOS**, for the kernel configuration for i.MX e-book readers.
 - **Alexander Kurz's** barebox patches for the Tolino Vision family.
-- **Ryogo-Z's** [TWRP port](https://github.com/Ryogo-Z/tolino_ntx_6sl_twrp) for
+- **Ryogo-X's** [TWRP port](https://github.com/Ryogo-X/tolino_ntx_6sl_twrp) for
   these readers.
 - The guides that showed that `fastboot` works on these readers, among them
   **cweiske's** notes at [cweiske.de](https://cweiske.de/tagebuch/) and

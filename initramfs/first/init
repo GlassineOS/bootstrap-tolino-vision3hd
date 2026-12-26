@@ -12,7 +12,7 @@ S=/tmp/status.img; $B dd if=/dev/zero of=$S bs=1024 count=1024 2>/dev/null
 { echo TOLINO-STATUS; $B uname -a; $B cat /proc/device-tree/model; echo; $B cat /proc/cmdline /proc/meminfo /proc/partitions /proc/bus/input/devices
   for f in /sys/class/regulator/*/name /sys/bus/i2c/devices/*/name /sys/class/mmc_host/*/*/name /sys/class/udc/*/uevent /sys/class/thermal/*/temp /sys/class/leds/*/trigger; do [ -f $f ] && echo "$f $($B cat $f | $B head -n 1)"; done
   $B cat /sys/kernel/debug/devices_deferred 2>/dev/null
-  echo DMESG; $B dmesg; echo TOLINO-END; } > /tmp/status.txt 2>&1
+  echo DMESG; $B dmesg; echo TOLINO-END; } 2>&1 | $B sed 's/serialno=[^ ]*/serialno=<redacted>/g' > /tmp/status.txt
 $B dd if=/tmp/status.txt of=$S conv=notrunc 2>/dev/null
 G=/sys/kernel/config/usb_gadget/g; $B mkdir -p $G/strings/0x409 $G/configs/c.1 $G/functions/mass_storage.0
 echo 0x18d1 > $G/idVendor; echo 0xd0b2 > $G/idProduct; echo glassine > $G/strings/0x409/manufacturer; echo glassine-first > $G/strings/0x409/product; echo first > $G/strings/0x409/serialnumber

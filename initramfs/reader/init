@@ -20,7 +20,7 @@ report() { # $1 = image file
   $B dd if=/dev/zero of=$1 bs=1024 count=1024 2>/dev/null
   { echo TOLINO-STATUS; $B uname -a; $B cat /proc/cmdline /proc/meminfo /proc/interrupts /proc/bus/input/devices
     echo PROCESSES; $B ps -o pid,rss,args 2>/dev/null
-    echo TAPS; $B cat /tmp/taps 2>/dev/null; echo SEATD; $B cat /tmp/seatd.log 2>/dev/null; echo SWAY; $B tail -n 250 /tmp/sway.log 2>/dev/null; echo FOOT; $B tail -n 40 /tmp/foot.log 2>/dev/null
+    echo TAPS; $B cat /tmp/taps 2>/dev/null; echo LINES; $B cat /sys/kernel/debug/gpio; echo TOUCH-BYTES; $B grep i2c_ /sys/kernel/tracing/trace | $B tail -n 400; echo SEATD; $B cat /tmp/seatd.log 2>/dev/null; echo SWAY; $B tail -n 250 /tmp/sway.log 2>/dev/null; echo FOOT; $B tail -n 40 /tmp/foot.log 2>/dev/null
     echo DMESG; $B dmesg; echo TOLINO-END; } 2>&1 | $B sed 's/serialno=[^ ]*/serialno=<redacted>/g' > /tmp/status.txt
   $B dd if=/tmp/status.txt of=$1 conv=notrunc 2>/dev/null
 }
@@ -48,7 +48,12 @@ else
   export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1
 fi
 
-modprobe evdev; modprobe ektf2127
+modprobe evdev
+# record what the touch chip sends, byte by byte
+TR=/sys/kernel/tracing; [ -d $TR/events ] || $B mount -t tracefs tracefs $TR
+echo 512 > $TR/buffer_size_kb; echo 'adapter_nr==0' > $TR/events/i2c/filter; echo 1 > $TR/events/i2c/enable
+modprobe ektf2127
+[ $MATCH = 1 ] || /bin/epd state /dev/i2c-0   # in an emulator: something to record
 /sbin/udevd --daemon 2>/dev/null
 udevadm trigger --action=add --subsystem-match=input --subsystem-match=drm; udevadm settle -t 10
 export XDG_RUNTIME_DIR=/run/user/0 WLR_RENDERER=pixman LIBSEAT_BACKEND=seatd LANG=C.UTF-8

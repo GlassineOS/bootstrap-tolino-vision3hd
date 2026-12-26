@@ -21,6 +21,8 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import tolinolib  # noqa: E402
 
+TOUCH_BUS = "/soc/bus@2100000/i2c@21a0000"
+
 
 def panel_script(picture_init):
     """picture/init's panel checks up to the point where the screen exists, unchanged."""
@@ -63,7 +65,7 @@ def main():
     ap.add_argument("--parts", required=True, help="output folder of initramfs/build refresh: epd, epdc.fw, panel, busybox")
     ap.add_argument("--panel", required=True, help="your unit's .panel.json")
     ap.add_argument("--out", required=True, help="folder outside any git work tree")
-    ap.add_argument("--append", default="", help="more words for the kernel command line")
+    ap.add_argument("--touch", help="try another chip name in the device tree, such as elan,ektf2232")
     args = ap.parse_args()
     out = os.path.abspath(args.out)
     tolinolib.refuse_in_git(out)
@@ -128,6 +130,11 @@ def main():
     with open(args.dtb, "rb") as src, open(dtb, "wb") as dst:
         dst.write(src.read())
     load_builder().enable_panel(dtb, drive)
+    if args.touch:
+        nodes = subprocess.run(["fdtget", "-l", dtb, TOUCH_BUS], check=True, capture_output=True, text=True).stdout.split()
+        if "touchscreen@15" not in nodes:
+            raise SystemExit(f"no touchscreen@15 under {TOUCH_BUS}")
+        subprocess.run(["fdtput", "-t", "s", dtb, TOUCH_BUS + "/touchscreen@15", "compatible", args.touch], check=True)
     print(f"written: {ramdisk} ({os.path.getsize(ramdisk) >> 20} MiB) and {dtb}")
     print(f"next: tools/tolino-boot {args.modules}/zImage {dtb} --ramdisk {ramdisk} --panel {args.panel} --pack-only IMAGE")
 

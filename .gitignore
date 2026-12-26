@@ -1,0 +1,11 @@
+__pycache__/
+
+# Never committed: images, waveforms, reports and build output
+/out/
+*.img
+*.fw
+*.wbf
+*.dtb
+*.zImage
+*.report.txt
+*.panel.json

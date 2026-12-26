@@ -31,7 +31,14 @@ and reports what happened.
 chip holds, **When** the picture system runs, **Then** it draws nothing, leaves
 the panel's power off and says why.
 
-### Scenario 4 – go back (Priority: P1)
+### Scenario 4 – measure refreshes (Priority: P2)
+
+**Given** the same private values as for the picture, **When** the owner builds and
+starts the refresh test, **Then** the reader draws the picture, sends single refreshes
+in the clean, the fast and the automatic mode with pauses between them, and reports how
+long each one took. It stops drawing at the first error.
+
+### Scenario 5 – go back (Priority: P1)
 
 **Given** any of the above, **When** the time limit passes or the owner holds
 power, **Then** the reader starts its own system as before.
@@ -52,7 +59,8 @@ power, **Then** the reader starts its own system as before.
 - **FR-006**: The waveform MUST be read from the owner's own backup at build time
   and MUST NOT be stored in any repository. Build results that hold it are private
   to the owner.
-- **FR-007**: The panel MUST stay without power unless the picture was asked for.
+- **FR-007**: The panel MUST stay without power unless the picture or the refresh test
+  was asked for. Every requirement for the picture holds for the refresh test.
 - **FR-008**: Before drawing, the system checks the board, the power chip's
   settings and the temperature, and refuses outside the expected values.
 - **FR-009**: A report over USB MUST be published before the panel is touched, so

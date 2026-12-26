@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# RAM only: mounts no storage, draws one test picture, reports over USB, restarts after 10 minutes.
+# RAM only: mounts no storage, draws one test picture or tests single updates (/etc/what), reports over USB, restarts after 10 minutes.
 B=/bin/busybox
 $B mount -t proc proc /proc; $B mount -t sysfs sys /sys; $B mount -t devtmpfs dev /dev; $B mount -t tmpfs tmp /tmp
 $B mkdir -p /sys/kernel/config /sys/kernel/debug; $B mount -t configfs cfg /sys/kernel/config; $B mount -t debugfs dbg /sys/kernel/debug
@@ -69,8 +69,9 @@ panel() {
   $B insmod /lib/modules/mxc_epdc_drm.ko || { refuse "mxc_epdc_drm.ko does not load"; return 1; }
   i=0; while [ ! -e /dev/dri/card0 ] && [ $i -lt 10 ]; do $B sleep 1; i=$((i+1)); done
   [ -e /dev/dri/card0 ] || { refuse "no /dev/dri/card0"; return 1; }
-  /bin/epd draw /dev/dri/card0; R=$?
-  say "draw exit $R"
+  W=$($B cat /etc/what)
+  /bin/epd "$W" /dev/dri/card0; R=$?
+  say "$W exit $R"
   say "epdc_pix $($B cat /sys/kernel/debug/clk/epdc_pix/clk_rate 2>/dev/null) Hz"
   /bin/epd state $I2C
 }

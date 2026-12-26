@@ -11,7 +11,7 @@ import unittest
 import support
 
 TOOL_FILES = sorted(p for p in glob.glob(os.path.join(support.TOOLS, "*")) if os.path.isfile(p))
-INITS = [os.path.join(support.ROOT, "initramfs", n, "init") for n in ("backup", "first", "picture", "restart", "reader")]
+INITS = [os.path.join(support.ROOT, "initramfs", n, "init") for n in ("backup", "first", "picture", "restart", "reader", "desktop")]
 
 
 def text(path):

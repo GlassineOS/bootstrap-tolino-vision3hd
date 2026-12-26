@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Pack the start system that runs a whole desktop from the computer over USB.
+
+The desktop itself is an EROFS image that the computer offers (qemu-nbd -r -x reader). The
+result here holds your own waveform and panel values: keep it private.
+"""
+import argparse
+import gzip
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import tarfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+INITRAMFS = os.path.dirname(HERE)
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+reader = load("reader_build", os.path.join(INITRAMFS, "reader/build"))
+tolinolib = reader.tolinolib
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--tree", required=True, help="the desktop's file tree, a tar (for its C library and busybox-extras)")
+    ap.add_argument("--modules", required=True, help="the kernel export's modules/RELEASE folder")
+    ap.add_argument("--dtb", required=True)
+    ap.add_argument("--parts", required=True, help="output folder of initramfs/build refresh: epd, epdc.fw, panel, busybox")
+    ap.add_argument("--panel", required=True, help="your unit's .panel.json")
+    ap.add_argument("--key", required=True, help="public ssh key that may log in")
+    ap.add_argument("--out", required=True, help="folder outside any git work tree")
+    args = ap.parse_args()
+    out = os.path.abspath(args.out)
+    tolinolib.refuse_in_git(out)
+    os.makedirs(out, mode=0o700, exist_ok=True)
+    with open(args.panel) as f:
+        drive = tolinolib.check_panel(json.load(f))["vcom_drive_mv"]
+
+    def part(name, folder=args.parts):
+        with open(os.path.join(folder, name), "rb") as f:
+            return f.read()
+
+    with tarfile.open(args.tree) as tar:
+        found = {m.name.lstrip("./"): m for m in tar if m.name.lstrip("./") in ("lib/ld-musl-armhf.so.1", "bin/busybox-extras")}
+        tools = {n: tar.extractfile(m).read() for n, m in found.items()}
+    modules = {}
+    for folder, _, files in os.walk(args.modules):
+        for name in files:
+            stem = name.removesuffix(".zst")
+            if stem in ("tps65185.ko", "mxc_epdc_drm.ko", "nbd.ko"):
+                data = part(name, folder)
+                modules[stem] = data if stem == name else subprocess.run(["zstd", "-dc"], input=data, check=True, capture_output=True).stdout
+    if len(modules) != 3 or len(tools) != 2:
+        raise SystemExit(f"missing: found only {sorted(modules)} and {sorted(tools)}")
+
+    ramdisk = os.path.join(out, "desktop.ramdisk")
+    with open(ramdisk, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=9, mtime=0) as z:
+        c = reader.Cpio(z)
+        for name in ("dev", "proc", "sys", "tmp", "bin", "etc", "glassine", "lib", "lib/modules", "lib/firmware",
+                     "lib/firmware/imx", "lib/firmware/imx/epdc"):
+            c.add(name, 0o040755)
+        c.add("dev/console", 0o020600, rdev=(5, 1))
+        c.add("dev/kmsg", 0o020600, rdev=(1, 11))
+        c.add("init", 0o100755, part("init", HERE))
+        c.add("glassine/session.sh", 0o100644, part("session.sh", HERE))
+        c.add("glassine/panel.sh", 0o100644, reader.panel_script(part("init", os.path.join(INITRAMFS, "picture")).decode()).encode())
+        c.add("glassine/authorized_keys", 0o100600, part(os.path.basename(args.key), os.path.dirname(os.path.abspath(args.key))))
+        c.add("glassine/busybox", 0o100755, part("busybox"))
+        c.add("glassine/busybox-extras", 0o100755, tools["bin/busybox-extras"])
+        c.add("glassine/ld-musl", 0o100755, tools["lib/ld-musl-armhf.so.1"])
+        c.add("bin/epd", 0o100755, part("epd"))
+        c.add("etc/panel", 0o100644, part("panel"))
+        c.add("lib/firmware/imx/epdc/epdc.fw", 0o100644, part("epdc.fw"))
+        for name, data in sorted(modules.items()):
+            c.add("lib/modules/" + name, 0o100644, data)
+        c.add("TRAILER!!!", 0)
+    dtb = os.path.join(out, "desktop.dtb")
+    with open(args.dtb, "rb") as src, open(dtb, "wb") as dst:
+        dst.write(src.read())
+    reader.load_builder().enable_panel(dtb, drive)
+    print(f"written: {ramdisk} ({os.path.getsize(ramdisk) >> 10} KiB) and {dtb}")
+
+
+if __name__ == "__main__":
+    main()

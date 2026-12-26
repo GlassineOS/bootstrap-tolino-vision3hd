@@ -22,8 +22,9 @@ picture. **Nothing here installs anything yet.**
 | Step | State |
 |---|---|
 | Backup of the whole storage | Ran once with manual steps: the storage was read twice and both reads were identical. `tolino-backup` itself: host tests only. |
-| Start of Linux 7.1.10 from memory | Ran once. Since then the start script only hides the serial number in its report. The tools and the published device tree are newer and **untested on a device**. |
-| Test picture on the panel | Appeared once. Afterwards the start script and the build were changed to take the panel values from your own reader; this version is **untested on a device**. |
+| Start of Linux 7.1.10 from memory | Ran three times on 2026-12-26, the last time with the published kernel branch and device tree. |
+| Test picture on the panel | Appeared. The build and the start script that take the panel values from your own reader ran on 2026-12-26 as part of the refresh test. |
+| Refresh test | Ran once on 2026-12-26, started by hand with fastboot: no error, clean by eye. |
 | `tolino-info`, `tolino-boot` | Host tests only. Which variables the bootloader answers is read from its binary, not tried. |
 | Restoring a backup | **Not there.** Nothing here can write to the reader. |
 | Installing GlassineOS | **Not there.** |
@@ -164,6 +165,16 @@ waveform from **your** backup and builds it into the kernel. Keep the whole outp
 folder private.
 
 The build asks on the terminal, so run it where you can type.
+
+The panel is mounted turned: its left edge is at the top when you hold the reader
+upright. The pictures here are drawn as the panel sees them, in landscape, so their top
+is on your right.
+
+To measure single refreshes instead, build `refresh` in place of `picture` (the other
+arguments stay the same; the kernel needs `include/uapi/drm/mxc_epdc_drm.h`). It
+shows the picture, small squares with pauses between them, a full refresh of one half,
+30 boxes as if typed and many overlapping rectangles. At the end three blocks remain:
+black, dark grey and light grey. The times are in the second report.
 
 Before it draws, the start script refuses unless the voltage that the power chip
 holds is the one in your backup, the chip's other settings are the expected ones,

@@ -3,12 +3,14 @@
  * Test tool for one RAM-only boot: "epd check I2CDEV MILLIVOLTS" reads the
  * TPS65185 and refuses unexpected values (MILLIVOLTS is the VCOM this unit must
  * hold; there is no default), "epd state I2CDEV" only logs them, "epd draw CARD"
- * shows one picture. Never writes to the TPS65185. Built against nolibc.
+ * shows one picture, "epd refresh CARD" measures single updates in several modes
+ * (GlassineOS/linux include/uapi/drm/mxc_epdc_drm.h). Never writes to the TPS65185. Built against nolibc.
  */
 #include <linux/i2c.h>
 #include <linux/i2c-dev.h>
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
+#include <drm/mxc_epdc_drm.h>
 
 static int kfd = -1;
 
@@ -147,9 +149,13 @@ static void picture(void)
 	}								\
 } while (0)
 
-static int draw(const char *card)
+static int fd = -1;
+static struct drm_mode_crtc crtc;
+static uint32_t conn, fb_id;
+
+/* the panel's pipe, set to a white buffer */
+static int start(const char *card)
 {
-	int fd = open(card, O_RDWR);
 	char name[32] = { 0 };
 	struct drm_version ver = { .name = name, .name_len = sizeof(name) - 1 };
 	struct drm_mode_card_res res = { 0 };
@@ -159,11 +165,8 @@ static int draw(const char *card)
 	struct drm_mode_create_dumb dumb = { .width = W, .height = H, .bpp = 32 };
 	struct drm_mode_fb_cmd add = { 0 };
 	struct drm_mode_map_dumb map = { 0 };
-	struct drm_mode_crtc crtc = { 0 };
-	struct drm_mode_fb_dirty_cmd dirty = { 0 };
-	struct drm_clip_rect clip = { 0, 0, W, H };
-	uint32_t conn;
 
+	fd = open(card, O_RDWR);
 	if (fd < 0) {
 		say("cannot open %s", card);
 		return 1;
@@ -228,17 +231,37 @@ static int draw(const char *card)
 
 	say("step 1: set mode (clears the panel to white)");
 	crtc.crtc_id = crtcs[0];
-	crtc.fb_id = add.fb_id;
+	fb_id = add.fb_id;
+	crtc.fb_id = fb_id;
 	crtc.set_connectors_ptr = (uintptr_t)&conn;
 	crtc.count_connectors = 1;
 	crtc.mode = mode;
 	crtc.mode_valid = 1;
 	IO(DRM_IOCTL_MODE_SETCRTC, &crtc);
 	sleep(8);
+	return 0;
+}
 
+static int stop(void)
+{
+	uint32_t id = crtc.crtc_id;
+
+	memset(&crtc, 0, sizeof(crtc));
+	crtc.crtc_id = id;
+	IO(DRM_IOCTL_MODE_SETCRTC, &crtc);
+	return 0;
+}
+
+static int draw(const char *card)
+{
+	struct drm_mode_fb_dirty_cmd dirty = { 0 };
+	struct drm_clip_rect clip = { 0, 0, W, H };
+
+	if (start(card))
+		return 1;
 	say("step 2: draw and send as damage");
 	picture();
-	dirty.fb_id = add.fb_id;
+	dirty.fb_id = fb_id;
 	dirty.clips_ptr = (uintptr_t)&clip;
 	dirty.num_clips = 1;
 	IO(DRM_IOCTL_MODE_DIRTYFB, &dirty);
@@ -246,12 +269,190 @@ static int draw(const char *card)
 	sleep(8);
 
 	say("step 3: disable the output");
-	memset(&crtc, 0, sizeof(crtc));
-	crtc.crtc_id = crtcs[0];
-	IO(DRM_IOCTL_MODE_SETCRTC, &crtc);
+	if (stop())
+		return 1;
 	sleep(10);
 	say("step 4: done");
 	close(fd);
+	return 0;
+}
+
+/* ---- single updates ---- */
+
+#define GC16 q.waveform_gc16
+#define DU q.waveform_du
+#define AUTO DRM_MXC_EPDC_WAVEFORM_AUTO
+#define PARTIAL DRM_MXC_EPDC_UPDATE_PARTIAL
+#define FULL DRM_MXC_EPDC_UPDATE_FULL
+
+static struct drm_mxc_epdc_query q;
+static uint64_t cookie;
+static int outstanding;
+static int merged, replaced;
+
+static uint64_t now_ns(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000000000u + t.tv_nsec;
+}
+
+/* read events until none is outstanding; stamp gets the last one's time */
+static int drain(uint64_t *stamp)
+{
+	static uint64_t buf[128];
+	struct drm_mxc_epdc_event_done *e;
+	struct pollfd p = { .fd = fd, .events = POLLIN };
+	int n, i;
+
+	while (outstanding) {
+		/* longer than the driver's own 10 s watchdog */
+		if (poll(&p, 1, 15000) <= 0) {
+			say("no event for 15 s, %d outstanding: STOP", outstanding);
+			return 1;
+		}
+		n = read(fd, buf, sizeof(buf));
+		if (n <= 0) {
+			say("read failed, errno %d: STOP", errno);
+			return 1;
+		}
+		for (i = 0; i < n; i += e->base.length) {
+			e = (void *)((char *)buf + i);
+			if (e->base.length < sizeof(e->base) ||
+			    e->base.type != DRM_MXC_EPDC_EVENT_UPDATE_DONE) {
+				say("unexpected event %x: STOP", e->base.type);
+				return 1;
+			}
+			outstanding--;
+			merged += !!(e->flags & DRM_MXC_EPDC_DONE_MERGED);
+			replaced += !!(e->flags & DRM_MXC_EPDC_DONE_REPLACED);
+			if (e->status) {
+				say("update %u failed, status %d: STOP",
+				    (unsigned int)e->cookie, e->status);
+				return 1;
+			}
+			if (stamp)
+				*stamp = e->timestamp_ns;
+		}
+	}
+	return 0;
+}
+
+static int submit(int x, int y, int w, int h, uint32_t mode, uint32_t update)
+{
+	struct drm_mxc_epdc_submit s = {
+		.cookie = ++cookie, .fb_id = fb_id, .x = x, .y = y,
+		.width = w, .height = h, .waveform_mode = mode,
+		.update_mode = update,
+	};
+
+	if (ioctl(fd, DRM_IOCTL_MXC_EPDC_SUBMIT, &s) < 0) {
+		say("submit %u failed, errno %d: STOP", (unsigned int)cookie, errno);
+		return 1;
+	}
+	outstanding++;
+	return 0;
+}
+
+/* one update, and how long it took from the submit to the panel's end */
+static int timed(const char *what, int x, int y, int w, int h,
+		 uint32_t mode, uint32_t update)
+{
+	uint64_t t0 = now_ns(), t1 = 0;
+
+	if (submit(x, y, w, h, mode, update) || drain(&t1))
+		return 1;
+	say("%s: %d ms", what, (int)((uint32_t)(t1 - t0) / 1000000u));
+	return 0;
+}
+
+static int refresh(const char *card)
+{
+	/* waits before a square, in ms: off, discharging, around the hold's end */
+	static const int gaps[] = { 6000, 1000, 1000, 700, 600, 520, 500, 480,
+				    505, 300, 100 };
+	int i, k, x, y;
+
+	if (start(card))
+		return 1;
+	IO(DRM_IOCTL_MXC_EPDC_QUERY, &q);
+	say("query: version %d, %dx%d, %d running, %d modes, temperature range %d",
+	    q.version, q.width, q.height, q.max_running, q.num_waveform_modes,
+	    q.temperature_index);
+	say("query: init %d du %d gc4 %d gc16 %d", q.waveform_init, q.waveform_du,
+	    q.waveform_gc4, q.waveform_gc16);
+	if (q.version != 1 || q.width != W || q.height != H ||
+	    q.num_waveform_modes < 4 || q.waveform_init != 0 ||
+	    q.waveform_du != 1 || q.waveform_gc16 != 2) {
+		say("unexpected answer: STOP");
+		return 1;
+	}
+
+	say("part 1: the picture, clean");
+	picture();
+	if (timed("picture", 0, 0, W, H, GC16, PARTIAL))
+		return 1;
+	sleep(2);
+
+	say("part 2: a row of squares, with pauses that switch the supplies");
+	for (i = 0; i < (int)(sizeof(gaps) / sizeof(gaps[0])); i++) {
+		usleep(gaps[i] * 1000);
+		x = 220 + i * 40;
+		rect(x, 60, x + 30, 90, 0);
+		say("pause %d ms", gaps[i]);
+		if (timed("square", x, 60, 30, 30, GC16, PARTIAL))
+			return 1;
+	}
+	sleep(1);
+
+	say("part 3: the lower half, full");
+	if (timed("full", 0, H / 2, W, H / 2, GC16, FULL))
+		return 1;
+	sleep(1);
+
+	/* letters: black boxes on white, one after the other */
+	say("part 4: typing, fast mode");
+	rect(100, 700, 1348, 770, 255);
+	if (timed("clear", 100, 700, 1248, 70, GC16, PARTIAL))
+		return 1;
+	for (i = 0; i < 30; i++) {
+		x = 110 + i * 40;
+		rect(x, 710, x + 26, 760, 0);
+		if (timed("letter", x, 710, 26, 50, DU, PARTIAL))
+			return 1;
+		usleep(60000);
+	}
+	say("part 5: the driver's choice");
+	rect(100, 700, 1348, 770, 255);
+	if (timed("auto", 100, 700, 1248, 70, AUTO, PARTIAL))
+		return 1;
+
+	/* overlapping updates: the last content must stay */
+	say("part 6: many at once");
+	merged = replaced = 0;
+	for (k = 0; k < 60; k++) {
+		x = 100 + (k * 173) % 1000;
+		y = 790 + (k * 37) % 100;
+		rect(x, y, x + 240, y + 100, (k * 5 % 16) * 17);
+		if (submit(x, y, 240, 100, k % 3 ? GC16 : AUTO, PARTIAL))
+			return 1;
+		if (outstanding >= 20 && drain(0))
+			return 1;
+		usleep(15000);
+	}
+	rect(20, 780, W - 20, 1000, 255);
+	rect(100, 800, 420, 980, 0);
+	rect(564, 800, 884, 980, 119);
+	rect(1028, 800, 1348, 980, 187);
+	if (submit(20, 780, W - 40, 220, GC16, PARTIAL) || drain(0))
+		return 1;
+	say("many at once: %d merged, %d replaced", merged, replaced);
+	sleep(6);
+	if (stop())
+		return 1;
+	sleep(6);
+	say("refresh test: all parts done");
 	return 0;
 }
 
@@ -279,6 +480,8 @@ int main(int argc, char **argv)
 		return pmic(argv[2], 0, 0);
 	if (argc == 3 && !strcmp(argv[1], "draw"))
 		return draw(argv[2]);
-	say("usage: epd check I2CDEV MILLIVOLTS, epd state I2CDEV, epd draw CARD");
+	if (argc == 3 && !strcmp(argv[1], "refresh"))
+		return refresh(argv[2]);
+	say("usage: epd check I2CDEV MILLIVOLTS, epd state I2CDEV, epd draw|refresh CARD");
 	return 2;
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Build the "first" or the "picture" kernel from a Linux tree you supply.
+"""Build the "first", "picture" or "refresh" kernel from a Linux tree you supply.
 
 The tree is GlassineOS/linux, branch glassine/imx6sl-7.1, clean (never built in
-place). The result of "picture" holds your own waveform: keep it private.
+place). The results of "picture" and "refresh" hold your own waveform: keep it private.
 """
 import argparse
 import json
@@ -81,9 +81,10 @@ def instantiate(name, out, busybox):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("what", choices=("first", "picture"))
+    ap.add_argument("what", choices=("first", "picture", "refresh"))
     ap.add_argument("--kernel", required=True, help="the Linux source tree")
     ap.add_argument("--config", required=True, help="the base kernel configuration")
+    ap.add_argument("--extra-config", help="more kernel settings, such as debugging")
     ap.add_argument("--out", required=True, help="build folder, outside any git work tree")
     ap.add_argument("--panel", help="picture: the .panel.json from tolino-backup")
     ap.add_argument("--backup", help="picture: your own backup, to read the waveform from")
@@ -97,7 +98,7 @@ def main(argv=None):
     tolinolib.refuse_in_git(out)
     if any(c.isspace() for c in out + HERE):
         raise SystemExit("paths with spaces do not work in kernel list files")
-    picture = args.what == "picture"
+    picture = args.what != "first"
     panel = waveform = None
     if picture:
         if not args.panel or not args.backup:
@@ -126,11 +127,14 @@ def main(argv=None):
     def run(*cmd):
         subprocess.run(cmd, check=True)
 
-    listfile = instantiate(args.what, out, bb)
+    listfile = instantiate("picture" if picture else "first", out, bb)
     with open(args.config) as f:
         base = f.read()
     with open(os.path.join(HERE, "kernel.config")) as f:
         fragment = f.read()
+    if args.extra_config:
+        with open(args.extra_config) as f:
+            fragment += f.read()
     config = os.path.join(kbuild, ".config")
     with open(config, "w") as f:
         f.write(f'{base}\n{fragment}CONFIG_INITRAMFS_SOURCE="{listfile}"\n')
@@ -141,6 +145,8 @@ def main(argv=None):
     if picture:
         with open(os.path.join(out, "panel"), "w") as f:
             f.write("".join(f"{k} {panel[k]}\n" for k in tolinolib.PANEL_KEYS))
+        with open(os.path.join(out, "what"), "w") as f:
+            f.write("refresh\n" if args.what == "refresh" else "draw\n")
         with open(os.path.join(out, "epdc.fw"), "wb") as f:
             f.write(waveform)
         hdr = os.path.join(out, "hdr")

@@ -20,3 +20,4 @@ file /lib/firmware/imx/epdc/epdc.fw @OUT@/epdc.fw 0644 0 0
 file /lib/modules/tps65185.ko @OUT@/tps65185.ko 0644 0 0
 file /lib/modules/mxc_epdc_drm.ko @OUT@/mxc_epdc_drm.ko 0644 0 0
 file /etc/panel @OUT@/panel 0644 0 0
+file /etc/what @OUT@/what 0644 0 0

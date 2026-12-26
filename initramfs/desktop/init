@@ -1,0 +1,79 @@
+#!/glassine/busybox sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# RAM only: a whole system that the computer offers read-only over USB (network and a network
+# block device), with what it writes kept in memory. Mounts nothing of the reader's storage.
+# Powers the panel with the checks of picture/init, starts the Glassine session, restarts.
+B=/glassine/busybox
+export PATH=/glassine HOME=/
+$B mkdir -p /proc /sys /dev /tmp /ro /rw /new
+$B mount -t proc proc /proc; $B mount -t sysfs sys /sys; $B mount -t devtmpfs dev /dev 2>/dev/null
+$B mkdir -p /dev/pts /dev/shm; $B mount -t devpts pts /dev/pts; $B mount -t tmpfs shm /dev/shm; $B mount -t tmpfs tmp /tmp
+$B mount -t configfs cfg /sys/kernel/config; $B mount -t debugfs dbg /sys/kernel/debug
+say() { echo "glassine: $*" > /dev/kmsg; }
+word() { $B sed -n "s/.*\b$1=\([^ ]*\).*/\1/p" /proc/cmdline; }
+say "init runs"
+STAY=$(word stay); STAY=${STAY:-900}
+# a clock of its own, in memory: it holds when the cable is pulled and the system is gone
+( $B sleep $((STAY + 120)); echo b > /proc/sysrq-trigger; $B reboot -f ) &
+$B sleep 4
+for d in /dev/mmcblk*; do [ -b $d ] && $B blockdev --setro $d; done
+MATCH=0; [ "$($B cat /proc/device-tree/model 2>/dev/null)" = "Tolino Vision 3 HD" ] && MATCH=1
+
+report() { # $1 = image file
+  $B dd if=/dev/zero of=$1 bs=1024 count=1024 2>/dev/null
+  { echo TOLINO-STATUS; $B uname -a; $B cat /proc/cmdline /proc/meminfo /proc/mounts /proc/net/dev
+    echo SESSION; $B tail -n 60 /new/var/log/glassine-session-test.log 2>/dev/null; echo SWAY; $B tail -n 80 /new/var/log/sway.log 2>/dev/null
+    echo DMESG; $B dmesg; echo TOLINO-END; } 2>&1 | $B sed 's/serialno=[^ ]*/serialno=<redacted>/g' > /tmp/status.txt
+  $B dd if=/tmp/status.txt of=$1 conv=notrunc 2>/dev/null
+}
+give_up() { say "GIVING UP: $*"; report /tmp/status2.img; [ $MATCH = 1 ] && { echo > $L/file || echo 1 > $L/forced_eject; $B sleep 3; echo /tmp/status2.img > $L/file; } || $B cat /tmp/status.txt; $B sleep 45; $B reboot -f; }
+
+G=/sys/kernel/config/usb_gadget/g; L=$G/functions/mass_storage.0/lun.0
+if [ $MATCH = 1 ]; then
+  NET=usb0 ME=10.55.77.1 PC=10.55.77.2
+  report /tmp/status1.img
+  $B mkdir -p $G/strings/0x409 $G/configs/c.1 $G/functions/mass_storage.0 $G/functions/ncm.0
+  echo 0x18d1 > $G/idVendor; echo 0xd0b6 > $G/idProduct; echo glassine > $G/strings/0x409/manufacturer; echo glassine-desktop > $G/strings/0x409/product; echo desktop > $G/strings/0x409/serialnumber
+  LOCAL=02:67:6c   # made up, "locally administered"
+  echo $LOCAL:61:73:02 > $G/functions/ncm.0/host_addr; echo $LOCAL:61:73:01 > $G/functions/ncm.0/dev_addr
+  echo 1 > $L/removable; echo 1 > $L/ro; echo /tmp/status1.img > $L/file
+  $B ln -s $G/functions/ncm.0 $G/configs/c.1/; $B ln -s $G/functions/mass_storage.0 $G/configs/c.1/
+  echo "$($B ls /sys/class/udc | $B head -n 1)" > $G/UDC
+else
+  NET=eth0 ME=10.0.2.15 PC=10.0.2.2
+fi
+$B ip link set lo up; $B ip addr add $ME/24 dev $NET; $B ip link set $NET up
+if [ $MATCH = 1 ]; then
+  # one address for the computer, no route and no name server: it keeps its own network
+  $B mkdir -p /var/lib/misc /var/run; : > /var/lib/misc/udhcpd.leases
+  printf 'start %s\nend %s\ninterface %s\nmax_leases 1\nlease_file /var/lib/misc/udhcpd.leases\noption subnet 255.255.255.0\noption lease 7200\n' $PC $PC $NET > /tmp/udhcpd.conf
+  /glassine/ld-musl /glassine/busybox-extras udhcpd /tmp/udhcpd.conf
+fi
+$B insmod /lib/modules/nbd.ko nbds_max=1 max_part=0 || give_up "nbd.ko does not load"
+say "network up, waiting for the computer's system"
+i=0; until $B nbd-client -N reader $PC 10809 /dev/nbd0 >/tmp/nbd.log 2>&1; do i=$((i + 1)); [ $i -lt 60 ] || give_up "no system offered: $($B tail -n 1 /tmp/nbd.log)"; $B sleep 2; done
+# the block device is there a moment before the computer answers on it
+i=0; until $B mount -t erofs -o ro /dev/nbd0 /ro 2>/dev/null; do i=$((i + 1)); [ $i -lt 20 ] || give_up "the system does not mount: $($B tail -n 2 /tmp/nbd.log | $B tr '\n' ' ')"; $B sleep 0.5; $B blockdev --flushbufs /dev/nbd0; done
+$B mount -t tmpfs -o size=96m rw /rw; $B mkdir /rw/up /rw/work
+$B mount -t overlay -o lowerdir=/ro,upperdir=/rw/up,workdir=/rw/work overlay /new || give_up "no overlay"
+for d in proc sys dev; do $B mkdir -p /new/$d; $B mount --rbind /$d /new/$d; done
+$B mount -t tmpfs -o mode=755 run /new/run; $B mount -t tmpfs -o mode=1777 tmp /new/tmp
+# the kernel looks for firmware and for modprobe here, not in the system it runs
+echo -n /new/lib/firmware > /sys/module/firmware_class/parameters/path
+printf '#!%s sh\nexec %s chroot /new /sbin/modprobe "$@"\n' $B $B > /glassine/modprobe; $B chmod 755 /glassine/modprobe
+echo /glassine/modprobe > /proc/sys/kernel/modprobe
+[ -f /new/lib/modules/$($B uname -r)/modules.dep ] || say "NO MODULES for this kernel in the system: no touch, no Wi-Fi"
+say "system mounted"
+
+. /glassine/panel.sh
+if [ $MATCH = 1 ]; then panel || give_up "no panel"; else say "not the Vision 3 HD: no panel, sway without a screen"; fi
+$B cp /glassine/session.sh /glassine/authorized_keys /new/run/
+$B chroot /new /bin/sh /run/session.sh $MATCH > /new/var/log/glassine-session-test.log 2>&1 &
+S=$!
+$B sleep $STAY
+say "time is up"
+[ $MATCH = 1 ] || { report /tmp/status2.img; $B cat /tmp/status.txt; }
+# the compositor first: its end switches the panel's voltages off
+$B killall sway-glassine 2>/dev/null; $B sleep 4
+$B reboot -f
+while :; do $B sleep 60; done

@@ -26,10 +26,14 @@ picture. **Nothing here installs anything yet.**
 | Test picture on the panel | Appeared. The build and the start script that take the panel values from your own reader ran on 2026-12-26 as part of the refresh test. |
 | Refresh test | Ran once on 2026-12-26, started by hand with fastboot: no error, clean by eye. |
 | Restart test | Ran on 2026-12-26, started by hand with fastboot: Linux can ask the bootloader for its fastboot mode, or for one start of the second boot partition, after which the reader starts normally again. |
+| The Reader's file tree from memory (`initramfs/reader`) | Run on 2026-12-26: sway and a terminal on the panel, sharp text, restart by itself. The touch chip reports taps and drags with the chip name `elan,ektf2232`, none with `elan,ektf2132`. Upright is sway's `transform 270`. Taps reached the terminal through sway, on the opposite side: the axes are corrected since and not yet tried again. |
+| A whole desktop over USB (`initramfs/desktop`) | Ran on 2026-12-26: the computer serves the system read-only over the cable, and the Glassine bar and Settings ran on the panel, worked by touch. The input drivers had to be loaded by hand; the start script does that itself since, and did in the second run. Settings (Python, GTK 4) took 11 s to open; 270 MB of memory were left. |
+| The same desktop, second run | Ran on 2026-12-26 with the kernel branch as merged that evening and more of the system: started on the first try, the bar was there after 29 s, Home and the widgets came up, and it restarted into the normal system by itself. The battery's charge and temperature, the charger and the front light (one colour, steps seen by eye) worked; the panel reported its size. In the first seconds Home sat partly under the bar (issue 27 of the Home repository). Not tried: joining a network, standby, power-off, charging from empty, any write to the storage. |
+| Wi-Fi | Found networks on 2026-12-26 with the firmware of Alpine's `linux-firmware-brcm` and the board settings of the Shine 2 HD from the same package. No connection was tried. |
 | `tolino-info`, `tolino-boot` | Host tests only. Which variables the bootloader answers is read from its binary, not tried. |
 | Restoring a backup | **Not there.** Nothing here can write to the reader. |
 | Installing GlassineOS | **Not there.** |
-| Touch, front light, Wi-Fi, suspend, charging | Not looked at here. |
+| Front light, battery, suspend, charging | Not run here. The kernel branch has changes for the light and the battery that wait for a run. |
 
 ## The device
 

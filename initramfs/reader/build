@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Pack the Reader's file tree with a start script into a boot image that runs from memory.
+
+The tree is the tar of GlassineOS/images' tolino-vision3hd, the kernel its kernel export. The
+result holds your own waveform and panel values: keep it private.
+"""
+import argparse
+import gzip
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import tolinolib  # noqa: E402
+
+TOUCH_BUS = "/soc/bus@2100000/i2c@21a0000"
+
+
+def panel_script(picture_init):
+    """picture/init's panel checks up to the point where the screen exists, unchanged."""
+    text = picture_init[picture_init.index("refuse() {"):picture_init.index("\nMATCH=0;") + 1]
+    head, rest = text.split("  W=$($B cat /etc/what)\n")
+    if not rest.rstrip().endswith("/bin/epd state $I2C\n}"):
+        raise SystemExit("picture/init changed: look at panel_script")
+    for must in ("panel_values || return 1", "vcom_matches || return 1", '/bin/epd check $I2C $DRIVE',
+                 '-ge 10000', '[ "$MATCH" = 1 ]'):
+        if must not in head:
+            raise SystemExit(f"picture/init lost a check: {must}")
+    return head + "}\n"
+
+
+class Cpio:
+    def __init__(self, out):
+        self.out, self.ino, self.names = out, 0, set()
+
+    def add(self, name, mode, data=b"", uid=0, gid=0, rdev=(0, 0)):
+        self.ino += 1
+        self.names.add(name)
+        raw = name.encode() + b"\0"
+        self.out.write(b"070701" + b"".join(b"%08X" % v for v in (
+            self.ino, mode, uid, gid, 1, 0, len(data), 0, 0, *rdev, len(raw), 0)))
+        self.out.write(raw + b"\0" * (-(110 + len(raw)) % 4) + data + b"\0" * (-len(data) % 4))
+
+
+def load_builder():
+    loader = importlib.machinery.SourceFileLoader("builder", os.path.join(ROOT, "initramfs/build"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("builder", loader))
+    loader.exec_module(module)
+    return module
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--tree", required=True, help="the Reader's file tree, a tar")
+    ap.add_argument("--modules", required=True, help="the kernel export's modules/RELEASE folder")
+    ap.add_argument("--dtb", required=True)
+    ap.add_argument("--parts", required=True, help="output folder of initramfs/build refresh: epd, epdc.fw, panel, busybox")
+    ap.add_argument("--panel", required=True, help="your unit's .panel.json")
+    ap.add_argument("--out", required=True, help="folder outside any git work tree")
+    ap.add_argument("--touch", help="try another chip name in the device tree, such as elan,ektf2232")
+    args = ap.parse_args()
+    out = os.path.abspath(args.out)
+    tolinolib.refuse_in_git(out)
+    os.makedirs(out, mode=0o700, exist_ok=True)
+    release = os.path.basename(os.path.abspath(args.modules))
+    with open(args.panel) as f:
+        panel = json.load(f)
+    drive = tolinolib.check_panel(panel)["vcom_drive_mv"]
+
+    def part(name, folder=args.parts):
+        with open(os.path.join(folder, name), "rb") as f:
+            return f.read()
+
+    ramdisk = os.path.join(out, "reader.ramdisk")
+    with open(ramdisk, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=6, mtime=0) as z:
+        c = Cpio(z)
+        with tarfile.open(args.tree) as tar:
+            for m in tar:
+                name = m.name.lstrip("./").rstrip("/")
+                if not name or name == "init":
+                    continue
+                if m.isdir():
+                    c.add(name, 0o040000 | m.mode, uid=m.uid, gid=m.gid)
+                elif m.issym():
+                    c.add(name, 0o120777, m.linkname.encode(), m.uid, m.gid)
+                elif m.isreg() or m.islnk():
+                    c.add(name, 0o100000 | m.mode, tar.extractfile(m).read(), m.uid, m.gid)
+        for name in ("dev", "proc", "sys", "run", "tmp", "root", "glassine", "lib", "lib/modules", "lib/firmware",
+                     "lib/firmware/imx", "lib/firmware/imx/epdc", "lib/modules/" + release):
+            if name not in c.names:
+                c.add(name, 0o040755)
+        c.add("dev/console", 0o020600, rdev=(5, 1))
+        c.add("dev/kmsg", 0o020600, rdev=(1, 11))
+        c.add("init", 0o100755, part("init", HERE))
+        for name in ("sway.conf", "foot.ini", "screen.sh"):
+            c.add("glassine/" + name, 0o100644, part(name, HERE))
+        c.add("glassine/panel.sh", 0o100644, panel_script(part("init", os.path.join(ROOT, "initramfs/picture")).decode()).encode())
+        c.add("glassine/busybox", 0o100755, part("busybox"))
+        c.add("bin/epd", 0o100755, part("epd"))
+        c.add("etc/panel", 0o100644, part("panel"))
+        c.add("lib/firmware/imx/epdc/epdc.fw", 0o100644, part("epdc.fw"))
+        for folder, dirs, files in os.walk(args.modules):
+            dirs.sort()
+            rel = os.path.relpath(folder, args.modules)
+            base = "lib/modules/" + release + ("" if rel == "." else "/" + rel)
+            if base not in c.names:
+                c.add(base, 0o040755)
+            for name in sorted(files):
+                if name in ("zImage", "kernel.manifest"):
+                    continue
+                data = part(name, folder)
+                c.add(f"{base}/{name}", 0o100644, data)
+                if re.fullmatch(r"(tps65185|mxc_epdc_drm)\.ko(\.zst)?", name):
+                    if name.endswith(".zst"):
+                        data = subprocess.run(["zstd", "-dc"], input=data, check=True, capture_output=True).stdout
+                    c.add("lib/modules/" + name.removesuffix(".zst"), 0o100644, data)
+        for name in ("lib/modules/tps65185.ko", "lib/modules/mxc_epdc_drm.ko"):
+            if name not in c.names:
+                raise SystemExit(f"the kernel export has no {name}")
+        c.add("TRAILER!!!", 0)
+    dtb = os.path.join(out, "reader.dtb")
+    with open(args.dtb, "rb") as src, open(dtb, "wb") as dst:
+        dst.write(src.read())
+    load_builder().enable_panel(dtb, drive)
+    if args.touch:
+        nodes = subprocess.run(["fdtget", "-l", dtb, TOUCH_BUS], check=True, capture_output=True, text=True).stdout.split()
+        if "touchscreen@15" not in nodes:
+            raise SystemExit(f"no touchscreen@15 under {TOUCH_BUS}")
+        subprocess.run(["fdtput", "-t", "s", dtb, TOUCH_BUS + "/touchscreen@15", "compatible", args.touch], check=True)
+    print(f"written: {ramdisk} ({os.path.getsize(ramdisk) >> 20} MiB) and {dtb}")
+    print(f"next: tools/tolino-boot {args.modules}/zImage {dtb} --ramdisk {ramdisk} --panel {args.panel} --pack-only IMAGE")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,68 @@
+#!/glassine/busybox sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# RAM only: the Reader's file tree, started without its init system. Mounts no storage. Powers the
+# panel with the checks of picture/init (/glassine/panel.sh is made from it), then runs sway with a
+# terminal for some minutes, reports over USB and restarts.
+B=/glassine/busybox
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+$B mount -t proc proc /proc; $B mount -t sysfs sys /sys; $B mount -t devtmpfs dev /dev 2>/dev/null
+$B mkdir -p /dev/pts /dev/shm /run /tmp /sys/kernel/config /sys/kernel/debug
+$B mount -t devpts pts /dev/pts; $B mount -t tmpfs shm /dev/shm; $B mount -t tmpfs run /run; $B mount -t tmpfs tmp /tmp
+$B mount -t configfs cfg /sys/kernel/config; $B mount -t debugfs dbg /sys/kernel/debug
+say() { echo "glassine: $*" > /dev/kmsg; }
+say "init runs"
+( $B sleep 600; $B reboot -f ) &
+$B sleep 4
+for d in /dev/mmcblk*; do [ -b $d ] && $B blockdev --setro $d; done
+MATCH=0; [ "$($B cat /proc/device-tree/model 2>/dev/null)" = "Tolino Vision 3 HD" ] && MATCH=1
+
+report() { # $1 = image file
+  $B dd if=/dev/zero of=$1 bs=1024 count=1024 2>/dev/null
+  { echo TOLINO-STATUS; $B uname -a; $B cat /proc/cmdline /proc/meminfo /proc/interrupts /proc/bus/input/devices
+    echo PROCESSES; $B ps -o pid,rss,args 2>/dev/null
+    echo TAPS; $B cat /tmp/taps 2>/dev/null; echo SEATD; $B cat /tmp/seatd.log 2>/dev/null; echo SWAY; $B tail -n 250 /tmp/sway.log 2>/dev/null; echo FOOT; $B tail -n 40 /tmp/foot.log 2>/dev/null
+    echo DMESG; $B dmesg; echo TOLINO-END; } 2>&1 | $B sed 's/serialno=[^ ]*/serialno=<redacted>/g' > /tmp/status.txt
+  $B dd if=/tmp/status.txt of=$1 conv=notrunc 2>/dev/null
+}
+G=/sys/kernel/config/usb_gadget/g; L=$G/functions/mass_storage.0/lun.0
+publish() { # $1 = image file: the disk the computer sees
+  if [ ! -d $G ]; then
+    $B mkdir -p $G/strings/0x409 $G/configs/c.1 $G/functions/mass_storage.0
+    echo 0x18d1 > $G/idVendor; echo 0xd0b5 > $G/idProduct; echo glassine > $G/strings/0x409/manufacturer; echo glassine-reader > $G/strings/0x409/product; echo reader > $G/strings/0x409/serialnumber
+    echo 1 > $L/removable; echo 1 > $L/ro; echo "$1" > $L/file
+    $B ln -s $G/functions/mass_storage.0 $G/configs/c.1/
+    U=$($B ls /sys/class/udc | $B head -n 1); [ -n "$U" ] && echo "$U" > $G/UDC
+    return
+  fi
+  [ -n "$($B cat $L/file)" ] && { echo > $L/file || echo 1 > $L/forced_eject; }
+  $B sleep 3; echo "$1" > $L/file
+}
+report /tmp/status1.img; publish /tmp/status1.img; say "report 1"
+
+modprobe i2c-dev 2>/dev/null   # the panel checks read the power chip
+. /glassine/panel.sh
+if [ $MATCH = 1 ]; then
+  panel || { say "no panel, no session"; report /tmp/status2.img; publish /tmp/status2.img; $B sleep 60; $B reboot -f; }
+else
+  say "not the Vision 3 HD: no panel, sway without a screen"
+  export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1
+fi
+
+modprobe evdev; modprobe ektf2127
+/sbin/udevd --daemon 2>/dev/null
+udevadm trigger --action=add --subsystem-match=input --subsystem-match=drm; udevadm settle -t 10
+export XDG_RUNTIME_DIR=/run/user/0 WLR_RENDERER=pixman LIBSEAT_BACKEND=seatd LANG=C.UTF-8
+$B mkdir -p -m 700 $XDG_RUNTIME_DIR
+[ $MATCH = 0 ] || { SEATD_VTBOUND=0 seatd > /tmp/seatd.log 2>&1 & $B sleep 1; }
+say "session starts"
+sway-glassine -d -c /glassine/sway.conf > /tmp/sway.log 2>&1 &
+S=$!
+$B sleep ${stay:-150}
+$B kill -0 $S 2>/dev/null && say "sway still runs" || say "SWAY ENDED EARLY"
+say "taps: $($B grep -c . /tmp/taps 2>/dev/null)"
+report /tmp/status2.img; publish /tmp/status2.img; say "report 2, restart in 60 s"
+[ $MATCH = 1 ] || $B cat /tmp/status.txt
+$B sleep ${linger:-60}
+$B kill $S; $B sleep 3
+$B reboot -f
+while :; do $B sleep 60; done

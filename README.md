@@ -25,6 +25,7 @@ picture. **Nothing here installs anything yet.**
 | Start of Linux 7.1.10 from memory | Ran three times on 2026-12-26, the last time with the published kernel branch and device tree. |
 | Test picture on the panel | Appeared. The build and the start script that take the panel values from your own reader ran on 2026-12-26 as part of the refresh test. |
 | Refresh test | Ran once on 2026-12-26, started by hand with fastboot: no error, clean by eye. |
+| Restart test | Ran on 2026-12-26, started by hand with fastboot: Linux can ask the bootloader for its fastboot mode, or for one start of the second boot partition, after which the reader starts normally again. |
 | `tolino-info`, `tolino-boot` | Host tests only. Which variables the bootloader answers is read from its binary, not tried. |
 | Restoring a backup | **Not there.** Nothing here can write to the reader. |
 | Installing GlassineOS | **Not there.** |
@@ -169,6 +170,11 @@ The build asks on the terminal, so run it where you can type.
 The panel is mounted turned: its left edge is at the top when you hold the reader
 upright. The pictures here are drawn as the panel sees them, in landscape, so their top
 is on your right.
+
+The `restart` build powers no panel and writes nothing: it reports over USB, then restarts into
+fastboot mode without the buttons. With `--separate` the start files are a ramdisk of their own
+(`tolino-boot --ramdisk`). `tolino-boot --append why=recovery` starts the second boot partition once
+instead: on an unchanged reader that is the maker's recovery menu, so choose only "Start the system".
 
 To measure single refreshes instead, build `refresh` in place of `picture` (the other
 arguments stay the same; the kernel needs `include/uapi/drm/mxc_epdc_drm.h`). It

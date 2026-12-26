@@ -1,0 +1,37 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# RAM only: mounts no storage, leaves the panel's power off, reports over USB, then restarts into the
+# bootloader's fastboot mode by the restart reason alone (no buttons). The kernel must restart
+# through the processor's watchdog: on 2026-12-26 the reason was lost when the power chip did it.
+# After 10 minutes it restarts anyway. why=recovery on the command line starts the second boot
+# partition once instead (on an unchanged reader: the maker's recovery menu).
+B=/bin/busybox
+$B mount -t proc proc /proc; $B mount -t sysfs sys /sys; $B mount -t devtmpfs dev /dev; $B mount -t tmpfs tmp /tmp
+$B mkdir -p /sys/kernel/config; $B mount -t configfs cfg /sys/kernel/config; $B mount -t debugfs dbg /sys/kernel/debug
+echo "glassine: init runs" > /dev/kmsg
+( $B sleep 600; $B reboot -f ) &
+$B sleep 4
+for d in /dev/mmcblk*; do [ -b $d ] && $B blockdev --setro $d; done
+S=/tmp/status.img; $B dd if=/dev/zero of=$S bs=1024 count=1024 2>/dev/null
+{ echo TOLINO-STATUS; $B uname -a; $B cat /proc/device-tree/model; echo; $B cat /proc/cmdline /proc/meminfo /proc/partitions /proc/bus/input/devices
+  for f in /sys/class/regulator/*/name /sys/bus/i2c/devices/*/name /sys/class/mmc_host/*/*/name /sys/class/udc/*/uevent /sys/class/thermal/*/temp /sys/class/leds/*/trigger; do [ -f $f ] && echo "$f $($B cat $f | $B head -n 1)"; done
+  $B cat /sys/kernel/debug/devices_deferred 2>/dev/null
+  # registers, read only: the restart reason (SNVS LPGPR) and the watchdog's control
+  echo "LPGPR before $(/bin/again peek32 0x020CC068 2>&1)"
+  echo "LPLR $(/bin/again peek32 0x020CC034 2>&1), LPSR $(/bin/again peek32 0x020CC04C 2>&1)"
+  for r in 0x09 0x0a 0x0b 0x0e 0x0f; do for b in 0 1 2; do v=$(/bin/again i2c /dev/i2c-$b 0x32 $r 2>/dev/null) && echo "PMIC bus $b reg $r $v"; done; done
+  echo "WDOG WCR $(/bin/again peek16 0x020BC000 2>&1)"
+  $B ls /sys/class/reboot-mode /sys/devices/platform/soc/*/*/20cc000.snvs* 2>/dev/null
+  echo DMESG; $B dmesg; echo TOLINO-END; } 2>&1 | $B sed 's/serialno=[^ ]*/serialno=<redacted>/g' > /tmp/status.txt
+$B dd if=/tmp/status.txt of=$S conv=notrunc 2>/dev/null
+G=/sys/kernel/config/usb_gadget/g; $B mkdir -p $G/strings/0x409 $G/configs/c.1 $G/functions/mass_storage.0
+echo 0x18d1 > $G/idVendor; echo 0xd0b4 > $G/idProduct; echo glassine > $G/strings/0x409/manufacturer; echo glassine-restart > $G/strings/0x409/product; echo restart > $G/strings/0x409/serialnumber
+echo 1 > $G/functions/mass_storage.0/lun.0/ro; echo $S > $G/functions/mass_storage.0/lun.0/file
+$B ln -s $G/functions/mass_storage.0 $G/configs/c.1/
+i=0; while [ $i -lt 30 ]; do U=$($B ls /sys/class/udc | $B head -n 1); [ -n "$U" ] && echo $U > $G/UDC && break; $B sleep 1; i=$((i+1)); done
+echo "glassine: udc=[$U]" > /dev/kmsg
+# time for the computer to read the report
+$B sleep 40
+echo "glassine: restarting, reason ${why:-bootloader}" > /dev/kmsg
+/bin/again "${why:-bootloader}"
+while :; do $B sleep 60; done

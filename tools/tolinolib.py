@@ -180,6 +180,15 @@ CMDLINE = (b"console=ttymxc0,115200 init=/init androidboot.console=ttymxc0 "
            b"max17135:pass=2, fbmem=6M video=mxcepdcfb:E060SCM,bpp=16 no_console_suspend")
 
 
+def command_line(append):
+    """Our own short command line. The bootloader builds the whole line in a small buffer without
+    checking its length (read from its binary), so ours stays under 150 characters and 12 words."""
+    line = "console=ttymxc0,115200 init=/init " + append
+    if len(line) >= 150 or len(line.split()) > 12 or not re.fullmatch(r"[A-Za-z0-9 =,./:_@+-]+", line):
+        raise ValueError("the command line is too long for this bootloader or has unsafe characters")
+    return line.encode()
+
+
 def _pad(data):
     return data + b"\0" * (-len(data) % PAGE)
 

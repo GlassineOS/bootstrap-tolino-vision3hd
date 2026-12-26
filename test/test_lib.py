@@ -83,8 +83,15 @@ class Images(unittest.TestCase):
                 names = subprocess.run(["cpio", "-t"], input=data, capture_output=True, check=True)
                 self.assertEqual(names.stdout.split(), [b"dev", b"dev/console", b"init"])
 
+    def test_command_line_limits(self):
+        self.assertEqual(tolinolib.command_line("why=recovery"),
+                         b"console=ttymxc0,115200 init=/init why=recovery")
+        for bad in ("a=" + "x" * 150, " ".join("abcdefghijklm"), "a;b", "a=$b", 'a="b"', "a\nb"):
+            with self.assertRaises(ValueError):
+                tolinolib.command_line(bad)
+
     def test_list_files_parse(self):
-        for name in ("backup", "first", "picture"):
+        for name in ("backup", "first", "picture", "restart"):
             folder = os.path.join(support.ROOT, "initramfs", name)
             entries = tolinolib.read_list(os.path.join(folder, "list"), folder)
             paths = [e[1] for e in entries]

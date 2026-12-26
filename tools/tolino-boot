@@ -18,7 +18,7 @@ import tolinolib  # noqa: E402
 ZIMAGE_MAGIC = 0x016F2818
 
 
-def build_image(zimage, dtb, panel=None):
+def build_image(zimage, dtb, panel=None, ramdisk=None, append=""):
     """This bootloader knows no device tree, so the tree is appended to the kernel."""
     if len(zimage) < 0x28 or struct.unpack_from("<I", zimage, 0x24)[0] != ZIMAGE_MAGIC:
         raise ValueError("the kernel is not an ARM zImage")
@@ -31,8 +31,9 @@ def build_image(zimage, dtb, panel=None):
                              "file from your own backup")
         if vcom != tolinolib.check_panel(panel)["vcom_drive_mv"] * 1000:
             raise ValueError("the device tree's panel voltage is not your unit's")
-    empty = tolinolib.pack_ramdisk([])
-    return tolinolib.pack_bootimg(zimage + dtb, empty, tolinolib.RAMDISK_ADDR_APPENDED)
+    cmdline = tolinolib.command_line(append) if append else tolinolib.CMDLINE
+    return tolinolib.pack_bootimg(zimage + dtb, ramdisk or tolinolib.pack_ramdisk([]),
+                                  tolinolib.RAMDISK_ADDR_APPENDED, cmdline)
 
 
 def main(argv=None):
@@ -40,6 +41,8 @@ def main(argv=None):
     ap.add_argument("zimage")
     ap.add_argument("dtb")
     ap.add_argument("--panel", help="the .panel.json that tolino-backup wrote for your unit")
+    ap.add_argument("--ramdisk", help="a compressed first root file system beside the kernel")
+    ap.add_argument("--append", default="", help="more words for the kernel command line")
     ap.add_argument("--pack-only", metavar="FILE", help="write the image and stop")
     args = ap.parse_args(argv)
     try:
@@ -51,7 +54,11 @@ def main(argv=None):
         if args.panel:
             with open(args.panel) as f:
                 panel = json.load(f)
-        image = build_image(zimage, dtb, panel)
+        ramdisk = None
+        if args.ramdisk:
+            with open(args.ramdisk, "rb") as f:
+                ramdisk = f.read()
+        image = build_image(zimage, dtb, panel, ramdisk, args.append)
     except (ValueError, OSError) as e:
         raise SystemExit(f"refused: {e}")
     if args.pack_only:

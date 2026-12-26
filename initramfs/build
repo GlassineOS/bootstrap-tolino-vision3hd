@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Build the "first", "picture" or "refresh" kernel from a Linux tree you supply.
+"""Build the "first", "picture", "refresh" or "restart" kernel from a Linux tree you supply.
 
 The tree is GlassineOS/linux, branch glassine/imx6sl-7.1, clean (never built in
 place). The results of "picture" and "refresh" hold your own waveform: keep it private.
 """
 import argparse
+import gzip
 import json
 import os
 import shutil
@@ -81,10 +82,12 @@ def instantiate(name, out, busybox):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("what", choices=("first", "picture", "refresh"))
+    ap.add_argument("what", choices=("first", "picture", "refresh", "restart"))
     ap.add_argument("--kernel", required=True, help="the Linux source tree")
     ap.add_argument("--config", required=True, help="the base kernel configuration")
     ap.add_argument("--extra-config", help="more kernel settings, such as debugging")
+    ap.add_argument("--separate", action="store_true",
+                    help="leave the start script out of the kernel, as a ramdisk file of its own")
     ap.add_argument("--out", required=True, help="build folder, outside any git work tree")
     ap.add_argument("--panel", help="picture: the .panel.json from tolino-backup")
     ap.add_argument("--backup", help="picture: your own backup, to read the waveform from")
@@ -98,7 +101,9 @@ def main(argv=None):
     tolinolib.refuse_in_git(out)
     if any(c.isspace() for c in out + HERE):
         raise SystemExit("paths with spaces do not work in kernel list files")
-    picture = args.what != "first"
+    picture = args.what in ("picture", "refresh")
+    if args.separate and picture:
+        raise SystemExit("refused: --separate is for first and restart")
     panel = waveform = None
     if picture:
         if not args.panel or not args.backup:
@@ -127,21 +132,36 @@ def main(argv=None):
     def run(*cmd):
         subprocess.run(cmd, check=True)
 
-    listfile = instantiate("picture" if picture else "first", out, bb)
+    listfile = instantiate("picture" if picture else args.what, out, bb)
     with open(args.config) as f:
         base = f.read()
     with open(os.path.join(HERE, "kernel.config")) as f:
         fragment = f.read()
+    if args.separate:  # these exist only with a start script inside the kernel
+        fragment = "".join(line for line in fragment.splitlines(True)
+                           if "CONFIG_INITRAMFS_ROOT_" not in line)
     if args.extra_config:
         with open(args.extra_config) as f:
             fragment += f.read()
     config = os.path.join(kbuild, ".config")
     with open(config, "w") as f:
-        f.write(f'{base}\n{fragment}CONFIG_INITRAMFS_SOURCE="{listfile}"\n')
+        f.write(f'{base}\n{fragment}CONFIG_INITRAMFS_SOURCE='
+                f'"{"" if args.separate else listfile}"\n')
     run(*make, "olddefconfig")
     with open(config) as f:
         check_config(fragment, f.read())
 
+    program = {"restart": "restart/again.c"}.get(args.what, "picture/epd.c" if picture else None)
+    if program:
+        hdr = os.path.join(out, "hdr")
+        run(*make, "headers_install", f"INSTALL_HDR_PATH={hdr}")
+        nolibc = os.path.join(os.path.abspath(args.kernel), "tools/include/nolibc")
+        binary = os.path.join(out, os.path.basename(program)[:-2])
+        run(args.cross + "gcc", "-static", "-nostdlib", "-Os", "-Wall", "-ffreestanding",
+            "-fno-stack-protector", f"-I{nolibc}", "-isystem", os.path.join(hdr, "include"),
+            "-include", os.path.join(nolibc, "nolibc.h"), os.path.join(HERE, program),
+            "-lgcc", "-o", binary)
+        run(args.cross + "strip", binary)
     if picture:
         with open(os.path.join(out, "panel"), "w") as f:
             f.write("".join(f"{k} {panel[k]}\n" for k in tolinolib.PANEL_KEYS))
@@ -149,15 +169,6 @@ def main(argv=None):
             f.write("refresh\n" if args.what == "refresh" else "draw\n")
         with open(os.path.join(out, "epdc.fw"), "wb") as f:
             f.write(waveform)
-        hdr = os.path.join(out, "hdr")
-        run(*make, "headers_install", f"INSTALL_HDR_PATH={hdr}")
-        nolibc = os.path.join(os.path.abspath(args.kernel), "tools/include/nolibc")
-        epd = os.path.join(out, "epd")
-        run(args.cross + "gcc", "-static", "-nostdlib", "-Os", "-Wall", "-ffreestanding",
-            "-fno-stack-protector", f"-I{nolibc}", "-isystem", os.path.join(hdr, "include"),
-            "-include", os.path.join(nolibc, "nolibc.h"), os.path.join(HERE, "picture/epd.c"),
-            "-lgcc", "-o", epd)
-        run(args.cross + "strip", epd)
         # the initramfs inside zImage holds the modules, so they are built first
         modules = {"tps65185.ko": "drivers/regulator",
                    "mxc_epdc_drm.ko": "drivers/gpu/drm/mxc-epdc"}
@@ -184,6 +195,10 @@ def main(argv=None):
         with open(out_dtb, "rb") as f:
             if tolinolib.dtb_panel(f.read()) != (False, None):
                 raise SystemExit("refused: the tree for the first start must not power the panel")
+    if args.separate:
+        with open(os.path.join(out, f"{args.what}.ramdisk"), "wb") as f:
+            f.write(gzip.compress(subprocess.run([os.path.join(kbuild, "usr/gen_init_cpio"), listfile],
+                                                 check=True, capture_output=True).stdout, 9, mtime=0))
     print(f"built: {zimage}\n       {out_dtb}")
 
 

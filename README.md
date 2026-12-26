@@ -26,7 +26,7 @@ picture. **Nothing here installs anything yet.**
 | Test picture on the panel | Appeared. The build and the start script that take the panel values from your own reader ran on 2026-12-26 as part of the refresh test. |
 | Refresh test | Ran once on 2026-12-26, started by hand with fastboot: no error, clean by eye. |
 | Restart test | Ran on 2026-12-26, started by hand with fastboot: Linux can ask the bootloader for its fastboot mode, or for one start of the second boot partition, after which the reader starts normally again. |
-| The Reader's file tree from memory (`initramfs/reader`) | Emulator only, without a screen: sway and a terminal run. |
+| The Reader's file tree from memory (`initramfs/reader`) | Run on 2026-12-26: sway and a terminal on the panel, sharp text, restart by itself. The touch chip reports taps and drags with the chip name `elan,ektf2232`, none with `elan,ektf2132`. Not yet right: which way up the picture is, and the touch axes. |
 | `tolino-info`, `tolino-boot` | Host tests only. Which variables the bootloader answers is read from its binary, not tried. |
 | Restoring a backup | **Not there.** Nothing here can write to the reader. |
 | Installing GlassineOS | **Not there.** |

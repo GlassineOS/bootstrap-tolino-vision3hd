@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# @DIR@ is this folder, @BUSYBOX@ the pinned busybox.
+file /init @DIR@/init 0755 0 0
+dir /tmp 0755 0 0
+dir /dev 0755 0 0
+dir /sys 0755 0 0
+dir /proc 0755 0 0
+dir /bin 0755 0 0
+file /bin/busybox @BUSYBOX@ 0755 0 0

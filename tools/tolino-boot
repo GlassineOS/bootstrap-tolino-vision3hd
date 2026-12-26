@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Pack a kernel and its device tree into a boot image and start it from memory.
+
+Nothing is stored on the reader: after a restart it starts as before.
+"""
+import argparse
+import json
+import os
+import struct
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+import tolinoboot  # noqa: E402
+import tolinolib  # noqa: E402
+
+ZIMAGE_MAGIC = 0x016F2818
+
+
+def build_image(zimage, dtb, panel=None):
+    """This bootloader knows no device tree, so the tree is appended to the kernel."""
+    if len(zimage) < 0x28 or struct.unpack_from("<I", zimage, 0x24)[0] != ZIMAGE_MAGIC:
+        raise ValueError("the kernel is not an ARM zImage")
+    powered, vcom = tolinolib.dtb_panel(dtb)
+    if powered and vcom is None:
+        raise ValueError("this device tree switches the panel on without a panel voltage")
+    if vcom is not None:
+        if panel is None:
+            raise ValueError("this device tree sets a panel voltage: give --panel with the "
+                             "file from your own backup")
+        if vcom != tolinolib.check_panel(panel)["vcom_drive_mv"] * 1000:
+            raise ValueError("the device tree's panel voltage is not your unit's")
+    empty = tolinolib.pack_ramdisk([])
+    return tolinolib.pack_bootimg(zimage + dtb, empty, tolinolib.RAMDISK_ADDR_APPENDED)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("zimage")
+    ap.add_argument("dtb")
+    ap.add_argument("--panel", help="the .panel.json that tolino-backup wrote for your unit")
+    ap.add_argument("--pack-only", metavar="FILE", help="write the image and stop")
+    args = ap.parse_args(argv)
+    try:
+        with open(args.zimage, "rb") as f:
+            zimage = f.read()
+        with open(args.dtb, "rb") as f:
+            dtb = f.read()
+        panel = None
+        if args.panel:
+            with open(args.panel) as f:
+                panel = json.load(f)
+        image = build_image(zimage, dtb, panel)
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"refused: {e}")
+    if args.pack_only:
+        tolinolib.refuse_in_git(args.pack_only)
+        tolinolib.write_private(args.pack_only, image)
+        print(f"written: {args.pack_only}")
+        return
+    reader = tolinoboot.find_reader()
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "boot.img")
+        tolinolib.write_private(path, image)
+        tolinoboot.confirm(f"Kernel {args.zimage} with {args.dtb} ({len(image)} bytes).")
+        tolinoboot.boot(reader, path)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Copy the reader's whole internal storage to a file, without changing the reader.
+
+Takes the maker's kernel from an official update.zip, adds our own small start
+program, starts that from memory, reads the storage twice over USB and compares.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import mmap
+import os
+import shutil
+import sys
+import tempfile
+import time
+import zipfile
+
+sys.dont_write_bytecode = True
+import tolinoboot  # noqa: E402
+import tolinolib  # noqa: E402
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+INITRAMFS = os.path.join(HERE, "..", "initramfs", "backup")
+# The recovery kernel of the one update.zip this was run with.
+TESTED_KERNEL_SHA256 = "d0c2343dea1e40a67ca390189a4e2d3eb2c7ea8e9bd236e2be5c3d9c67f30edb"
+STATUS_SECTORS = 2048   # the backup system shows a 1 MiB status page first
+CHUNK = 4 << 20
+CDROMEJECT = 0x5309
+
+
+def say(text):
+    print(tolinolib.redact(text), flush=True)
+
+
+def build_image(update_zip, busybox):
+    with zipfile.ZipFile(update_zip) as z:
+        recovery = tolinolib.unpack_bootimg(z.read("recovery.img"))
+    if recovery["name"] != tolinolib.BOARD_NAME:
+        raise ValueError("this update.zip is not for an i.MX6SL Netronix reader")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "busybox")
+        with open(path, "wb") as f:
+            f.write(busybox)
+        entries = tolinolib.read_list(os.path.join(INITRAMFS, "list"), INITRAMFS)
+        entries = [[w.replace("@BUSYBOX@", path) for w in e] for e in entries]
+        ramdisk = tolinolib.pack_ramdisk(entries)
+    image = tolinolib.pack_bootimg(recovery["kernel"], ramdisk,
+                                   cmdline=recovery["cmdline"], name=recovery["name"])
+    return image, hashlib.sha256(recovery["kernel"]).hexdigest()
+
+
+class UsbDisk:
+    """The reader as a USB disk, found by its USB ids."""
+
+    def __init__(self, sys_root="/sys", dev_root="/dev"):
+        self.sys_root, self.dev_root = sys_root, dev_root
+
+    def find(self):
+        """(path, sectors) or (None, 0)."""
+        names = tolinolib.usb_disks(tolinolib.BACKUP_ID, self.sys_root)
+        if len(names) > 1:
+            raise SystemExit("more than one reader is connected as a backup disk")
+        if not names:
+            return None, 0
+        path = os.path.join(self.dev_root, names[0])
+        try:  # opening it makes the host notice a changed medium
+            os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+        except PermissionError:
+            raise SystemExit(f"no permission to read {path}. Run this with sudo.")
+        except OSError:
+            pass
+        return path, tolinolib.disk_sectors(names[0], self.sys_root)
+
+    def eject(self, path):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                fcntl.ioctl(fd, CDROMEJECT)
+            finally:
+                os.close(fd)
+        except OSError:
+            say("could not eject; the reader switches to the whole disk by itself after 90 s")
+
+    def wait(self, wanted, timeout, sleep=time.sleep):
+        for _ in range(timeout):
+            path, sectors = self.find()
+            if path and wanted(sectors):
+                return path, sectors
+            sleep(1)
+        raise SystemExit("the reader did not show the expected disk. Hold power for 20 s "
+                         "to turn it off, then start again.")
+
+
+def read_chunks(path, size):
+    """The first `size` bytes from the device itself, not from the host's cache."""
+    for flags in (os.O_DIRECT, 0):
+        try:
+            fd = os.open(path, os.O_RDONLY | flags)
+        except OSError:
+            if not flags:
+                raise
+            continue
+        break
+    buf = mmap.mmap(-1, CHUNK)
+    view = memoryview(buf)
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        done = 0
+        while done < size:
+            n = os.preadv(fd, [buf], done)
+            if n <= 0:
+                raise SystemExit("the disk ended early or the connection was lost")
+            n = min(n, size - done)
+            yield view[:n]
+            done += n
+    finally:
+        os.close(fd)
+
+
+def copy_twice(disk, size, output, progress=say):
+    """Read, write, read again, compare. `output` appears only if both reads agree."""
+    partial = output + ".partial"
+    fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    first = hashlib.sha256()
+    with os.fdopen(fd, "wb") as f:
+        os.fchmod(f.fileno(), 0o600)
+        progress("first read")
+        for chunk in read_chunks(disk, size):
+            f.write(chunk)
+            first.update(chunk)
+        f.flush()
+        os.fsync(f.fileno())
+    progress("second read")
+    second = hashlib.sha256()
+    for chunk in read_chunks(disk, size):
+        second.update(chunk)
+    if first.digest() != second.digest():
+        os.unlink(partial)
+        raise SystemExit("the two reads differ. No backup was kept. Try another cable or port.")
+    os.link(partial, output)  # never overwrites
+    os.unlink(partial)
+    return first.hexdigest()
+
+
+def read_status(disk_path):
+    data = b"".join(bytes(c) for c in read_chunks(disk_path, STATUS_SECTORS * 512))
+    text = data.rstrip(b"\0").decode("utf-8", "replace")
+    if not text.startswith("TOLINO-STATUS") or "TOLINO-END" not in text:
+        raise SystemExit("the status page is not complete. Turn the reader off and start again.")
+    return text
+
+
+def check_output(output):
+    tolinolib.refuse_in_git(output)
+    for suffix in ("", ".partial", ".report.txt", ".panel.json"):
+        if os.path.lexists(output + suffix):
+            raise SystemExit(f"{output + suffix} exists already")
+    if not os.path.isdir(os.path.dirname(os.path.abspath(output))):
+        raise SystemExit("the output folder does not exist")
+
+
+def give_to_caller(*paths):
+    """Under sudo, hand the files to the user who called it."""
+    uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
+    if os.geteuid() == 0 and uid and gid:
+        for p in paths:
+            if os.path.exists(p):
+                os.chown(p, int(uid), int(gid))
+
+
+def collect(disk, output, sleep=time.sleep):
+    """Everything after the backup system was started."""
+    path, sectors = disk.wait(lambda s: s > 0, 120, sleep)
+    if sectors != STATUS_SECTORS:
+        raise SystemExit("the status page was missed. Hold power for 20 s to turn the "
+                         "reader off, then start again.")
+    status = read_status(path)
+    report = tolinolib.redact(status)
+    tolinolib.write_private(output + ".report.txt", report.encode())
+    give_to_caller(output + ".report.txt")
+    size = tolinolib.parse_sectors(status) * 512
+    if shutil.disk_usage(os.path.dirname(os.path.abspath(output))).free < size:
+        raise SystemExit(f"not enough free space for {size} bytes")
+    try:
+        panel = tolinolib.panel_from_report(status)
+    except ValueError as e:
+        say(f"warning: {e}. The backup goes on, but no panel file is written and the "
+            "test picture cannot be built from it.")
+    else:
+        tolinolib.write_private(output + ".panel.json", (json.dumps(panel) + "\n").encode())
+        give_to_caller(output + ".panel.json")
+    disk.eject(path)
+    path, _ = disk.wait(lambda s: s * 512 == size, 150, sleep)
+    say(f"copying {size} bytes twice; this takes some minutes")
+    digest = copy_twice(path, size, output)
+    give_to_caller(output)
+    return digest
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("update_zip", help="the maker's official update.zip for your reader")
+    ap.add_argument("-o", "--output", required=True,
+                    help="the backup file to create, outside any git work tree")
+    ap.add_argument("--busybox", help="the pinned Alpine .apk or binary, instead of downloading")
+    args = ap.parse_args(argv)
+
+    output = os.path.abspath(args.output)
+    check_output(output)
+    if not shutil.which("fastboot"):
+        raise SystemExit("fastboot is not installed (package android-tools)")
+    if os.geteuid() != 0:
+        say("note: reading the USB disk usually needs root; if it fails, run this with sudo")
+    try:
+        image, kernel = build_image(args.update_zip, tolinolib.busybox(args.busybox))
+    except (ValueError, KeyError, OSError, zipfile.BadZipFile) as e:
+        raise SystemExit(f"cannot build the backup image: {e}")
+    reader = tolinoboot.find_reader()
+    note = ""
+    if kernel != TESTED_KERNEL_SHA256:
+        note = ("\nWARNING: this update.zip holds another kernel than the one this was run "
+                f"with.\n  yours:  {kernel}\n  tested: {TESTED_KERNEL_SHA256}")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "backup.img")
+        tolinolib.write_private(path, image)
+        tolinoboot.confirm("Backup system: the maker's kernel, our start program, storage "
+                           "shared read-only.\nRun on one Tolino Vision 3 HD so far." + note)
+        tolinoboot.boot(reader, path)
+    say("started. Waiting for the reader to appear as a USB disk. Do not open or mount "
+        "what your desktop offers.")
+    digest = collect(UsbDisk(), output)
+    say(f"done: {output}\nsha256 {digest}\nBoth reads are identical. Hold power for "
+        "15-20 s to turn the reader off.\nKeep this file private: it holds your accounts, "
+        "books and the panel's data.")
+
+
+if __name__ == "__main__":
+    main()

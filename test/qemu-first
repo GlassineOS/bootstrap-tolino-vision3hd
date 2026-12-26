@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Start a built kernel on QEMU's mcimx6ul-evk, the nearest board QEMU has, and
+# check that our init script runs. No reader is involved. Not part of "make check".
+#
+#   test/qemu-first ZIMAGE EVK_DTB
+#
+# ZIMAGE: out/first.zImage from initramfs/build (without an appended tree).
+# EVK_DTB: imx6ul-14x14-evk.dtb built from the same kernel tree.
+# Needs qemu-system-arm, fdtput (device-tree-compiler) and timeout.
+set -eu
+[ $# -eq 2 ] || { sed -n '3,12p' "$0"; exit 2; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cp "$2" "$tmp/evk.dtb"
+# QEMU does not model the display controller
+fdtput -t s "$tmp/evk.dtb" /soc/bus@2100000/lcdif@21c8000 status disabled
+dd if=/dev/zero of="$tmp/sd.img" bs=1M count=64 2>/dev/null
+timeout "${QEMU_SECONDS:-90}" qemu-system-arm -M mcimx6ul-evk -m 512 -nographic -no-reboot \
+    -kernel "$1" -dtb "$tmp/evk.dtb" -drive "file=$tmp/sd.img,format=raw,if=sd" \
+    -append "console=ttymxc0,115200 init=/init mem=498M" </dev/null >"$tmp/log" 2>&1 || true
+grep -a 'glassine:' "$tmp/log" || true
+for want in 'glassine: init runs' 'glassine: udc='; do
+    grep -aq "$want" "$tmp/log" || { echo "FAIL: no \"$want\" in the log" >&2; tail -30 "$tmp/log" >&2; exit 1; }
+done
+echo "ok: the init script ran and reached its USB part"

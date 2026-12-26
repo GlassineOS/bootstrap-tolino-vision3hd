@@ -1,0 +1,90 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# RAM only: mounts no storage, draws one test picture, reports over USB, restarts after 10 minutes.
+B=/bin/busybox
+$B mount -t proc proc /proc; $B mount -t sysfs sys /sys; $B mount -t devtmpfs dev /dev; $B mount -t tmpfs tmp /tmp
+$B mkdir -p /sys/kernel/config /sys/kernel/debug; $B mount -t configfs cfg /sys/kernel/config; $B mount -t debugfs dbg /sys/kernel/debug
+say() { echo "glassine: $*" > /dev/kmsg; }
+say "init runs"
+( $B sleep 600; $B reboot -f ) &
+$B sleep 4
+for d in /dev/mmcblk*; do [ -b $d ] && $B blockdev --setro $d; done
+
+report() { # $1 = image file
+  $B dd if=/dev/zero of=$1 bs=1024 count=1024 2>/dev/null
+  { echo TOLINO-STATUS; $B uname -a; $B cat /proc/device-tree/model; echo; $B cat /proc/cmdline /proc/meminfo /proc/partitions /proc/interrupts
+    for f in /sys/class/regulator/*/name /sys/bus/i2c/devices/*/name /sys/class/udc/*/uevent /sys/class/thermal/*/type /sys/class/thermal/*/temp; do [ -f $f ] && echo "$f $($B cat $f | $B head -n 1)"; done
+    $B cat /sys/kernel/debug/regulator/regulator_summary /sys/kernel/debug/devices_deferred /sys/kernel/debug/pm_genpd/pm_genpd_summary /sys/kernel/debug/clk/epdc_pix/clk_rate 2>/dev/null
+    echo DMESG; $B dmesg; echo TOLINO-END; } > /tmp/status.txt 2>&1
+  $B dd if=/tmp/status.txt of=$1 conv=notrunc 2>/dev/null
+}
+
+# first report, published before anything touches the panel
+report /tmp/status1.img
+G=/sys/kernel/config/usb_gadget/g; L=$G/functions/mass_storage.0/lun.0
+$B mkdir -p $G/strings/0x409 $G/configs/c.1 $G/functions/mass_storage.0
+echo 0x18d1 > $G/idVendor; echo 0xd0b3 > $G/idProduct; echo glassine > $G/strings/0x409/manufacturer; echo glassine-picture > $G/strings/0x409/product; echo picture > $G/strings/0x409/serialnumber
+echo 1 > $L/removable; echo 1 > $L/ro; echo /tmp/status1.img > $L/file
+$B ln -s $G/functions/mass_storage.0 $G/configs/c.1/
+U=; i=0; while [ $i -lt 30 ]; do U=$($B ls /sys/class/udc | $B head -n 1); [ -n "$U" ] && echo $U > $G/UDC && break; $B sleep 1; i=$((i+1)); done
+say "udc=[$U], report 1 published; waiting up to 60 s for the host to eject it"
+i=0; while [ -n "$($B cat $L/file)" ] && [ $i -lt 60 ]; do $B sleep 1; i=$((i+1)); done
+
+refuse() { say "REFUSED, nothing is drawn: $*"; }
+
+# This unit's own values, put in at build time from the owner's backup. No defaults.
+# panel-values-begin
+PANEL=/etc/panel
+value() { $B sed -n "s/^$1 //p" $PANEL 2>/dev/null; }
+number() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
+panel_values() {
+  CHIP=$(value vcom_chip_mv); DRIVE=$(value vcom_drive_mv); WAVE=$(value waveform_size)
+  number "$CHIP" && number "$DRIVE" && number "$WAVE" || { refuse "no VCOM or waveform values for this unit"; return 1; }
+}
+vcom_matches() {
+  # the chip's own VCOM must be what the maker's kernel found on this unit
+  $B dmesg | $B grep -qF "glassine: chip VCOM before setup: $CHIP mV (" || { refuse "chip VCOM before setup is not this unit's value"; return 1; }
+}
+# panel-values-end
+
+panel() {
+  [ "$($B cat /proc/device-tree/model 2>/dev/null)" = "Tolino Vision 3 HD" ] || say "model is not the Vision 3 HD"
+  panel_values || return 1
+  $B grep -q "waveform_sz=$WAVE" /proc/cmdline || say "bootloader reports another waveform size"
+  $B insmod /lib/modules/tps65185.ko || { refuse "tps65185.ko does not load"; return 1; }
+  I2C=; i=0
+  while [ $i -lt 10 ]; do
+    for d in /sys/bus/i2c/devices/*-0068; do [ -e $d/driver ] && I2C=${d##*/} && break; done
+    [ -n "$I2C" ] && break; $B sleep 1; i=$((i+1))
+  done
+  [ -n "$I2C" ] || { refuse "no TPS65185 bound"; return 1; }
+  I2C=/dev/i2c-${I2C%-*}
+  vcom_matches || return 1
+  /bin/epd check $I2C $DRIVE || { refuse "PMIC registers"; return 1; }
+  T=
+  for z in /sys/class/thermal/thermal_zone*; do [ "$($B cat $z/type 2>/dev/null)" = epd-thermal ] && T=$($B cat $z/temp 2>/dev/null); done
+  say "panel temperature [$T] millidegrees"
+  [ -n "$T" ] && [ "$T" -ge 10000 ] && [ "$T" -le 40000 ] || { refuse "temperature missing or outside 10..40 C"; return 1; }
+  [ "$MATCH" = 1 ] || { refuse "not the Vision 3 HD"; return 1; }
+  $B insmod /lib/modules/mxc_epdc_drm.ko || { refuse "mxc_epdc_drm.ko does not load"; return 1; }
+  i=0; while [ ! -e /dev/dri/card0 ] && [ $i -lt 10 ]; do $B sleep 1; i=$((i+1)); done
+  [ -e /dev/dri/card0 ] || { refuse "no /dev/dri/card0"; return 1; }
+  /bin/epd draw /dev/dri/card0; R=$?
+  say "draw exit $R"
+  say "epdc_pix $($B cat /sys/kernel/debug/clk/epdc_pix/clk_rate 2>/dev/null) Hz"
+  /bin/epd state $I2C
+}
+MATCH=0; [ "$($B cat /proc/device-tree/model 2>/dev/null)" = "Tolino Vision 3 HD" ] && MATCH=1
+panel
+say "panel part finished"
+
+# second report: swap the LUN file
+report /tmp/status2.img
+[ -n "$($B cat $L/file)" ] && { echo > $L/file || echo 1 > $L/forced_eject; }
+$B sleep 3
+echo /tmp/status2.img > $L/file
+say "report 2 published, restart in 120 s"
+# the driver leaves its signal lines as they are: do not stay in that state for long
+$B sleep 120
+$B reboot -f
+while :; do $B sleep 60; done

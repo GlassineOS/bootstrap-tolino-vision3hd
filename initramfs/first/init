@@ -1,0 +1,23 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# RAM only: mounts no storage, leaves the panel's power off, reports over USB, restarts after 10 minutes.
+B=/bin/busybox
+$B mount -t proc proc /proc; $B mount -t sysfs sys /sys; $B mount -t devtmpfs dev /dev; $B mount -t tmpfs tmp /tmp
+$B mkdir -p /sys/kernel/config; $B mount -t configfs cfg /sys/kernel/config
+echo "glassine: init runs" > /dev/kmsg
+( $B sleep 600; $B reboot -f ) &
+$B sleep 4
+for d in /dev/mmcblk*; do [ -b $d ] && $B blockdev --setro $d; done
+S=/tmp/status.img; $B dd if=/dev/zero of=$S bs=1024 count=1024 2>/dev/null
+{ echo TOLINO-STATUS; $B uname -a; $B cat /proc/device-tree/model; echo; $B cat /proc/cmdline /proc/meminfo /proc/partitions /proc/bus/input/devices
+  for f in /sys/class/regulator/*/name /sys/bus/i2c/devices/*/name /sys/class/mmc_host/*/*/name /sys/class/udc/*/uevent /sys/class/thermal/*/temp /sys/class/leds/*/trigger; do [ -f $f ] && echo "$f $($B cat $f | $B head -n 1)"; done
+  $B cat /sys/kernel/debug/devices_deferred 2>/dev/null
+  echo DMESG; $B dmesg; echo TOLINO-END; } > /tmp/status.txt 2>&1
+$B dd if=/tmp/status.txt of=$S conv=notrunc 2>/dev/null
+G=/sys/kernel/config/usb_gadget/g; $B mkdir -p $G/strings/0x409 $G/configs/c.1 $G/functions/mass_storage.0
+echo 0x18d1 > $G/idVendor; echo 0xd0b2 > $G/idProduct; echo glassine > $G/strings/0x409/manufacturer; echo glassine-first > $G/strings/0x409/product; echo first > $G/strings/0x409/serialnumber
+echo 1 > $G/functions/mass_storage.0/lun.0/ro; echo $S > $G/functions/mass_storage.0/lun.0/file
+$B ln -s $G/functions/mass_storage.0 $G/configs/c.1/
+i=0; while [ $i -lt 30 ]; do U=$($B ls /sys/class/udc | $B head -n 1); [ -n "$U" ] && echo $U > $G/UDC && break; $B sleep 1; i=$((i+1)); done
+echo "glassine: udc=[$U]" > /dev/kmsg
+while :; do $B sleep 60; done

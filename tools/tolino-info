@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Read a few variables from the reader's bootloader. Sends nothing but "getvar"."""
+import argparse
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+import tolinolib  # noqa: E402
+
+# The names this bootloader is known to hold. No serial number is asked for.
+VARIABLES = ("version", "product", "downloadsize", "hwcfg.PCB", "hwcfg.DisplayResolution",
+             "hwcfg.RAMType", "hwcfg.RamSize", "hwcfg.FrontLight_LEDrv", "hwcfg.Wifi")
+
+
+def getvar(name, serial):
+    if name not in VARIABLES:
+        raise ValueError(name)
+    select = ["-s", serial] if serial else []
+    r = subprocess.run(["fastboot", *select, "getvar", name],
+                       capture_output=True, text=True, errors="replace", timeout=15)
+    lines = [line for line in (r.stdout + r.stderr).splitlines()
+             if line.strip() and not line.startswith(("Finished", "finished", "OKAY"))]
+    return tolinolib.redact("\n".join(lines), [serial])
+
+
+def main(argv=None, sys_root="/sys"):
+    argparse.ArgumentParser(description=__doc__).parse_args(argv)
+    found = tolinolib.usb_devices(tolinolib.FASTBOOT_ID, sys_root)
+    if len(found) != 1:
+        raise SystemExit(f"expected one reader in bootloader mode (USB 18d1:0d02), "
+                         f"found {len(found)}. See the README for the buttons.")
+    serial = tolinolib.usb_serial(found[0])
+    for name in VARIABLES:
+        try:
+            print(getvar(name, serial))
+        except subprocess.TimeoutExpired:
+            raise SystemExit(f"no answer to getvar {name}")
+        except FileNotFoundError:
+            raise SystemExit("fastboot is not installed (package android-tools)")
+
+
+if __name__ == "__main__":
+    main()

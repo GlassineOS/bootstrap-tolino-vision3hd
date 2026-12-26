@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Build the "first" or the "picture" kernel from a Linux tree you supply.
+
+The tree is GlassineOS/linux, branch glassine/imx6sl-7.1, clean (never built in
+place). The result of "picture" holds your own waveform: keep it private.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+import tolinolib  # noqa: E402
+
+# The tree in the kernel source has the panel switched off and sets no voltage.
+# Only the picture changes the built copy, to this unit's own value.
+DTB = "imx6sl-tolino-vision3hd.dtb"
+
+
+def confirm_voltage(panel, ask=None):
+    """Show the voltage from the unit's report and have it typed."""
+    drive = panel["vcom_drive_mv"]
+    print("Your own reader's report says:\n"
+          f"  its power chip holds          -{panel['vcom_chip_mv']} mV\n"
+          f"  the maker's kernel drove it at -{drive} mV\n"
+          "The picture will be built to drive the second value. A wrong value may damage\n"
+          "the panel. Type that number of millivolts, without the minus sign, to use it.")
+    try:
+        typed = (ask or input)("> ")
+    except EOFError:
+        typed = ""
+    if typed.strip() != str(drive):
+        raise SystemExit("refused: not confirmed, nothing was built")
+
+
+def enable_panel(dtb_path, millivolts):
+    """Set the built tree's VCOM to this value and switch the panel's parts on."""
+    with open(dtb_path, "rb") as f:
+        tree = f.read()
+    if tolinolib.dtb_panel(tree) != (False, None):
+        raise SystemExit("refused: the tree from the kernel source must have the panel "
+                         "switched off and set no voltage")
+    pmic, epdc, vcom = tolinolib.panel_nodes(tree)
+    microvolts = str(millivolts * 1000)
+    for end in ("min", "max"):
+        subprocess.run(["fdtput", "-t", "u", dtb_path, vcom,
+                        f"regulator-{end}-microvolt", microvolts], check=True)
+    for node in (pmic, epdc):
+        subprocess.run(["fdtput", "-t", "s", dtb_path, node, "status", "okay"], check=True)
+    with open(dtb_path, "rb") as f:
+        if tolinolib.dtb_panel(f.read()) != (True, millivolts * 1000):
+            raise SystemExit("refused: the device tree was not changed as expected")
+
+
+def check_config(fragment, config):
+    """Every line of our fragment must have survived olddefconfig."""
+    have = set(config.splitlines())
+    missing = [line for line in fragment.splitlines()
+               if line.startswith(("CONFIG_", "# CONFIG_")) and line not in have
+               and not (line.startswith("# CONFIG_") and line.split()[1] + "=" not in config)]
+    if missing:
+        raise SystemExit("the kernel did not take these settings:\n  " + "\n  ".join(missing))
+
+
+def instantiate(name, out, busybox):
+    """Write the list file with real paths, for CONFIG_INITRAMFS_SOURCE."""
+    folder = os.path.join(HERE, name)
+    entries = tolinolib.read_list(os.path.join(folder, "list"), folder)
+    path = os.path.join(out, "list")
+    with open(path, "w") as f:
+        for e in entries:
+            f.write(" ".join(w.replace("@BUSYBOX@", busybox).replace("@OUT@", out)
+                             for w in e) + "\n")
+    return path
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("what", choices=("first", "picture"))
+    ap.add_argument("--kernel", required=True, help="the Linux source tree")
+    ap.add_argument("--config", required=True, help="the base kernel configuration")
+    ap.add_argument("--out", required=True, help="build folder, outside any git work tree")
+    ap.add_argument("--panel", help="picture: the .panel.json from tolino-backup")
+    ap.add_argument("--backup", help="picture: your own backup, to read the waveform from")
+    ap.add_argument("--busybox", help="the pinned Alpine .apk or binary, instead of downloading")
+    ap.add_argument("--cross", default="arm-linux-gnueabihf-")
+    ap.add_argument("--dtb", default=DTB, help="device tree file in arch/arm/boot/dts/nxp/imx")
+    ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count())
+    args = ap.parse_args(argv)
+
+    out = os.path.abspath(args.out)
+    tolinolib.refuse_in_git(out)
+    if any(c.isspace() for c in out + HERE):
+        raise SystemExit("paths with spaces do not work in kernel list files")
+    picture = args.what == "picture"
+    panel = waveform = None
+    if picture:
+        if not args.panel or not args.backup:
+            raise SystemExit("refused: the picture needs --panel and --backup from your own reader")
+        try:
+            with open(args.panel) as f:
+                panel = tolinolib.check_panel(json.load(f))
+            waveform = tolinolib.read_waveform(args.backup, panel["waveform_size"])
+        except (ValueError, OSError) as e:
+            raise SystemExit(f"refused: {e}")
+        if not shutil.which("fdtput"):
+            raise SystemExit("fdtput is not installed (device-tree-compiler)")
+        confirm_voltage(panel)
+
+    os.makedirs(out, mode=0o700, exist_ok=True)
+    os.chmod(out, 0o700)
+    os.umask(0o077)
+    bb = os.path.join(out, "busybox")
+    with open(bb, "wb") as f:
+        f.write(tolinolib.busybox(args.busybox))
+    kbuild = os.path.join(out, "kernel")
+    os.makedirs(kbuild, exist_ok=True)
+    make = ["make", "-C", os.path.abspath(args.kernel), f"O={kbuild}", "ARCH=arm",
+            f"CROSS_COMPILE={args.cross}", f"-j{args.jobs}"]
+
+    def run(*cmd):
+        subprocess.run(cmd, check=True)
+
+    listfile = instantiate(args.what, out, bb)
+    with open(args.config) as f:
+        base = f.read()
+    with open(os.path.join(HERE, "kernel.config")) as f:
+        fragment = f.read()
+    config = os.path.join(kbuild, ".config")
+    with open(config, "w") as f:
+        f.write(f'{base}\n{fragment}CONFIG_INITRAMFS_SOURCE="{listfile}"\n')
+    run(*make, "olddefconfig")
+    with open(config) as f:
+        check_config(fragment, f.read())
+
+    if picture:
+        with open(os.path.join(out, "panel"), "w") as f:
+            f.write("".join(f"{k} {panel[k]}\n" for k in tolinolib.PANEL_KEYS))
+        with open(os.path.join(out, "epdc.fw"), "wb") as f:
+            f.write(waveform)
+        hdr = os.path.join(out, "hdr")
+        run(*make, "headers_install", f"INSTALL_HDR_PATH={hdr}")
+        nolibc = os.path.join(os.path.abspath(args.kernel), "tools/include/nolibc")
+        epd = os.path.join(out, "epd")
+        run(args.cross + "gcc", "-static", "-nostdlib", "-Os", "-Wall", "-ffreestanding",
+            "-fno-stack-protector", f"-I{nolibc}", "-isystem", os.path.join(hdr, "include"),
+            "-include", os.path.join(nolibc, "nolibc.h"), os.path.join(HERE, "picture/epd.c"),
+            "-lgcc", "-o", epd)
+        run(args.cross + "strip", epd)
+        # the initramfs inside zImage holds the modules, so they are built first
+        modules = {"tps65185.ko": "drivers/regulator",
+                   "mxc_epdc_drm.ko": "drivers/gpu/drm/mxc-epdc"}
+        for name in modules:
+            open(os.path.join(out, name), "wb").close()
+        run(*make, "modules")
+        for name, folder in modules.items():
+            shutil.copyfile(os.path.join(kbuild, folder, name), os.path.join(out, name))
+            run(args.cross + "strip", "--strip-debug", os.path.join(out, name))
+
+    initramfs = os.path.join(kbuild, "usr")
+    for name in (os.listdir(initramfs) if os.path.isdir(initramfs) else []):
+        if name.startswith("initramfs_data.cpio"):
+            os.unlink(os.path.join(initramfs, name))
+    run(*make, "zImage", f"nxp/imx/{args.dtb}")
+
+    zimage = os.path.join(out, f"{args.what}.zImage")
+    shutil.copyfile(os.path.join(kbuild, "arch/arm/boot/zImage"), zimage)
+    out_dtb = os.path.join(out, f"{args.what}.dtb")
+    shutil.copyfile(os.path.join(kbuild, "arch/arm/boot/dts/nxp/imx", args.dtb), out_dtb)
+    if picture:
+        enable_panel(out_dtb, panel["vcom_drive_mv"])
+    else:
+        with open(out_dtb, "rb") as f:
+            if tolinolib.dtb_panel(f.read()) != (False, None):
+                raise SystemExit("refused: the tree for the first start must not power the panel")
+    print(f"built: {zimage}\n       {out_dtb}")
+
+
+if __name__ == "__main__":
+    main()

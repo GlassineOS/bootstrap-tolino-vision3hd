@@ -22,8 +22,10 @@ panel() {
   for z in /sys/class/thermal/thermal_zone*; do [ "$($B cat $z/type 2>/dev/null)" = epd-thermal ] && T=$($B cat $z/temp 2>/dev/null); done
   [ -n "$T" ] && [ "$T" -ge 10000 ] && [ "$T" -le 40000 ] || { refuse "temperature missing or outside 10..40 C"; return 1; }
   FW=/sys/module/firmware_class/parameters/path
-  KEEP=$($B cat $FW); echo -n "" > $FW
-  $B chroot /new /usr/libexec/glassine-panel-waveform || { refuse "the system's waveform service failed"; return 1; }
+  KEEP=$($B cat $FW)
+  # writing nothing would leave the old folder set: name the service's own, as the system sees it
+  echo -n /run/glassine/device > $FW
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin $B chroot /new /usr/libexec/glassine-panel-waveform || { refuse "the system's waveform service failed"; return 1; }
   F=/new/run/glassine/device/imx/epdc/epdc.fw
   [ "$($B stat -c %s $F 2>/dev/null)" = "$WAVE" ] || { refuse "not this unit's waveform"; return 1; }
   # the kernel looks from the start system's root, not from the system it runs

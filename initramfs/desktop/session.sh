@@ -42,5 +42,15 @@ step "session starts"
 GLASSINE_USER=reader GLASSINE_NO_DEFAULTS=1 /usr/sbin/glassine-session-sway &
 i=0; until pgrep glassine-shell >/dev/null || [ $i -ge 90 ]; do sleep 1; i=$((i + 1)); done
 pgrep glassine-shell >/dev/null && step "the bar runs" || step "NO BAR after 90 s"
+# in the emulator: do the apps open a window? (KOReader once ran without one)
+opens() { # name, window id, command
+	W='export XDG_RUNTIME_DIR=/run/user/1000; export SWAYSOCK=$(ls /run/user/1000/sway-ipc.*.sock | head -n 1); swaymsg'
+	su -l reader -c "$W exec '$3'" >/dev/null 2>&1; i=0
+	until su -l reader -c "$W -t get_tree" 2>/dev/null | grep -qE "\"app_id\": \"($2)\""; do
+		i=$((i + 1)); [ $i -lt 40 ] || { step "NO WINDOW of $1"; return; }; sleep 1
+	done
+	step "$1 has a window"
+}
+[ "$1" = 1 ] || { opens Settings glassine-settings glassine-settings; opens KOReader "luajit|koreader" koreader; }
 [ "$1" = 1 ] || { sleep "${2:-20}"; ps -eo pid,user,rss,args | grep -v "\[" ; free -m; }
 wait

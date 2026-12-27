@@ -26,7 +26,7 @@ report() { # $1 = image file
     echo DMESG; $B dmesg; echo TOLINO-END; } 2>&1 | $B sed 's/serialno=[^ ]*/serialno=<redacted>/g' > /tmp/status.txt
   $B dd if=/tmp/status.txt of=$1 conv=notrunc 2>/dev/null
 }
-give_up() { say "GIVING UP: $*"; report /tmp/status2.img; [ $MATCH = 1 ] && { echo > $L/file || echo 1 > $L/forced_eject; $B sleep 3; echo /tmp/status2.img > $L/file; } || $B cat /tmp/status.txt; $B sleep 45; $B reboot -f; }
+give_up() { say "GIVING UP: $*"; report /tmp/status2.img; [ $MATCH = 1 ] && { echo > $L/file || echo 1 > $L/forced_eject; $B sleep 3; echo /tmp/status2.img > $L/file; } || $B cat /tmp/status.txt; $B sleep 20; [ $MATCH = 1 ] && [ -x /bin/again ] && /bin/again bootloader; $B reboot -f; }
 
 G=/sys/kernel/config/usb_gadget/g; L=$G/functions/mass_storage.0/lun.0
 if [ $MATCH = 1 ]; then
@@ -52,8 +52,13 @@ fi
 $B insmod /lib/modules/nbd.ko nbds_max=1 max_part=0 || give_up "nbd.ko does not load"
 say "network up, waiting for the computer's system"
 i=0; until $B nbd-client -N reader $PC 10809 /dev/nbd0 >/tmp/nbd.log 2>&1; do i=$((i + 1)); [ $i -lt 60 ] || give_up "no system offered: $($B tail -n 1 /tmp/nbd.log)"; $B sleep 2; done
-# the block device is there a moment before the computer answers on it
-i=0; until $B mount -t erofs -o ro /dev/nbd0 /ro 2>/dev/null; do i=$((i + 1)); [ $i -lt 20 ] || give_up "the system does not mount: $($B tail -n 2 /tmp/nbd.log | $B tr '\n' ' ')"; $B sleep 0.5; $B blockdev --flushbufs /dev/nbd0; done
+# the block device is there a moment before the computer answers on it; a connection that broke
+# (the computer replaced its server) is made anew
+i=0; until $B mount -t erofs -o ro /dev/nbd0 /ro 2>/dev/null; do
+  i=$((i + 1)); [ $i -lt 30 ] || give_up "the system does not mount: $($B tail -n 2 /tmp/nbd.log | $B tr '\n' ' ')"
+  $B sleep 0.5; $B blockdev --flushbufs /dev/nbd0
+  [ $((i % 6)) != 0 ] || { say "connecting again"; $B nbd-client -d /dev/nbd0; $B sleep 1; $B nbd-client -N reader $PC 10809 /dev/nbd0; } >/tmp/nbd.log 2>&1
+done
 $B mount -t tmpfs -o size=96m rw /rw; $B mkdir /rw/up /rw/work
 $B mount -t overlay -o lowerdir=/ro,upperdir=/rw/up,workdir=/rw/work overlay /new || give_up "no overlay"
 for d in proc sys dev; do $B mkdir -p /new/$d; $B mount --rbind /$d /new/$d; done
@@ -68,6 +73,7 @@ say "system mounted"
 . /glassine/panel.sh
 if [ $MATCH = 1 ]; then panel || give_up "no panel"; else say "not the Vision 3 HD: no panel, sway without a screen"; fi
 $B cp /glassine/session.sh /glassine/authorized_keys /new/run/
+[ ! -e /glassine/release ] || : > /new/run/release
 $B chroot /new /bin/sh /run/session.sh $MATCH > /new/var/log/glassine-session-test.log 2>&1 &
 S=$!
 $B sleep $STAY

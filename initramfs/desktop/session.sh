@@ -16,6 +16,7 @@ mkdir -p /etc/NetworkManager/conf.d
 printf '[keyfile]\nunmanaged-devices=interface-name:usb*;interface-name:eth*\n' > /etc/NetworkManager/conf.d/00-usb.conf
 NetworkManager > /var/log/nm.log 2>&1
 step "services started"
+if [ ! -e /run/release ]; then
 # the display is the kernel's own, drawn without a GPU; the look is the e-ink one
 echo kind=drm > /etc/glassine/display.conf
 echo kind=epd > /etc/glassine/display-look.conf
@@ -26,6 +27,10 @@ if [ "$1" = 1 ]; then
 else
 	echo 'export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1' >> /etc/profile.d/reader.sh
 	printf 'output * mode 1448x1072 transform 270 scale 2.65 bg #ffffff solid_color\n' > /etc/glassine/sway.d/reader.conf
+fi
+elif [ "$1" != 1 ]; then
+	echo 'export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1' > /etc/profile.d/reader.sh
+	printf 'output * mode 1448x1072 transform 270 scale 2.65 bg #ffffff solid_color\n' > /etc/glassine/sway.d/90-emulator.conf
 fi
 # 300 dots per inch, for the emulator: the panel's driver tells its size
 H=$(getent passwd reader | cut -d: -f6)

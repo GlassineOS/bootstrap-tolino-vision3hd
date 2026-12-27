@@ -366,6 +366,12 @@ def dtb_panel(dtb):
     return on, struct.unpack(">I", values[0])[0]
 
 
+def dtb_vcom_from_unit(dtb):
+    """Whether the kernel takes VCOM from the unit's own power chip (GlassineOS/linux)."""
+    pmic = panel_nodes(dtb)[0]
+    return "ti,vcom-stored-offset-microvolt" in fdt_nodes(dtb)[pmic]
+
+
 # -- busybox, from Alpine, pinned --------------------------------------------
 
 BUSYBOX_URL = ("https://dl-cdn.alpinelinux.org/alpine/v3.22/main/armv7/"

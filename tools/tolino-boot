@@ -23,7 +23,7 @@ def build_image(zimage, dtb, panel=None, ramdisk=None, append=""):
     if len(zimage) < 0x28 or struct.unpack_from("<I", zimage, 0x24)[0] != ZIMAGE_MAGIC:
         raise ValueError("the kernel is not an ARM zImage")
     powered, vcom = tolinolib.dtb_panel(dtb)
-    if powered and vcom is None:
+    if powered and vcom is None and not tolinolib.dtb_vcom_from_unit(dtb):
         raise ValueError("this device tree switches the panel on without a panel voltage")
     if vcom is not None:
         if panel is None:

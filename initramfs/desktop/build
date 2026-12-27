@@ -36,6 +36,8 @@ def main():
     ap.add_argument("--dtb", required=True)
     ap.add_argument("--parts", required=True, help="output folder of initramfs/build refresh: epd, epdc.fw, panel, busybox")
     ap.add_argument("--panel", required=True, help="your unit's .panel.json")
+    ap.add_argument("--release", action="store_true", help="the tree is a release's own system: the kernel "
+                    "takes the voltage from the unit, the system reads the waveform, --panel only compares")
     ap.add_argument("--key", required=True, help="public ssh key that may log in")
     ap.add_argument("--out", required=True, help="folder outside any git work tree")
     args = ap.parse_args()
@@ -72,21 +74,34 @@ def main():
         c.add("dev/kmsg", 0o020600, rdev=(1, 11))
         c.add("init", 0o100755, part("init", HERE))
         c.add("glassine/session.sh", 0o100644, part("session.sh", HERE))
-        c.add("glassine/panel.sh", 0o100644, reader.panel_script(part("init", os.path.join(INITRAMFS, "picture")).decode()).encode())
+        if args.release:
+            c.add("glassine/release", 0o100644, b"")
+            c.add("glassine/panel.sh", 0o100644, part("panel-unit.sh", HERE))
+        else:
+            c.add("glassine/panel.sh", 0o100644, reader.panel_script(part("init", os.path.join(INITRAMFS, "picture")).decode()).encode())
         c.add("glassine/authorized_keys", 0o100600, part(os.path.basename(args.key), os.path.dirname(os.path.abspath(args.key))))
         c.add("glassine/busybox", 0o100755, part("busybox"))
         c.add("glassine/busybox-extras", 0o100755, tools["bin/busybox-extras"])
         c.add("glassine/ld-musl", 0o100755, tools["lib/ld-musl-armhf.so.1"])
         c.add("bin/epd", 0o100755, part("epd"))
+        if os.path.exists(os.path.join(args.parts, "again")):   # a start that gives up goes back to fastboot
+            c.add("bin/again", 0o100755, part("again"))
         c.add("etc/panel", 0o100644, part("panel"))
-        c.add("lib/firmware/imx/epdc/epdc.fw", 0o100644, part("epdc.fw"))
+        if not args.release:
+            c.add("lib/firmware/imx/epdc/epdc.fw", 0o100644, part("epdc.fw"))
         for name, data in sorted(modules.items()):
             c.add("lib/modules/" + name, 0o100644, data)
         c.add("TRAILER!!!", 0)
     dtb = os.path.join(out, "desktop.dtb")
     with open(args.dtb, "rb") as src, open(dtb, "wb") as dst:
         dst.write(src.read())
-    reader.load_builder().enable_panel(dtb, drive)
+    if args.release:
+        with open(dtb, "rb") as f:
+            tree = f.read()
+            if tolinolib.dtb_panel(tree) != (True, None) or not tolinolib.dtb_vcom_from_unit(tree):
+                raise SystemExit("refused: a release's device tree has the panel on and takes the voltage from the unit")
+    else:
+        reader.load_builder().enable_panel(dtb, drive)
     print(f"written: {ramdisk} ({os.path.getsize(ramdisk) >> 10} KiB) and {dtb}")
 
 

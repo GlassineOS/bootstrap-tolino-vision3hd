@@ -8,7 +8,8 @@ start from memory, test picture. No install.
   No built images and no busybox binary.
 - VCOM is per unit. No code, test or text carries a unit's value as a setting or a
   default. Tests use invented values.
-- The kernel branch's device tree has the panel off and no voltage. Only the
+- The kernel's device tree never holds a panel voltage. A tree that switches the panel on
+  must take the voltage from the unit's own power chip. Where the panel is off, only the
   picture's built copy changes that, after the typed confirmation.
 - The tools must stay unable to write the reader's storage: bootloader commands are
   "read a variable" and "start from memory" only. `test/test_repo.py` checks this.

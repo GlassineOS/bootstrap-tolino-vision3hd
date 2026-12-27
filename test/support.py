@@ -94,7 +94,7 @@ def _node(name, props, children, strings):
     return out + struct.pack(">I", 2)
 
 
-def fdt(vcom_uv=None, panel=True, status="disabled"):
+def fdt(vcom_uv=None, panel=True, status="disabled", from_unit=False):
     """A small flattened device tree with the panel's parts (or without any)."""
     strings = bytearray()
     children = []
@@ -103,8 +103,11 @@ def fdt(vcom_uv=None, panel=True, status="disabled"):
         if vcom_uv is not None:
             vcom["regulator-min-microvolt"] = vcom["regulator-max-microvolt"] = struct.pack(">I", vcom_uv)
         state = status.encode() + b"\0"
+        pmic = {"compatible": b"ti,tps65185\0", "status": state}
+        if from_unit:
+            pmic["ti,vcom-stored-offset-microvolt"] = struct.pack(">I", 250000)
         children = [("epdc@1", {"compatible": b"fsl,imx6sl-epdc\0", "status": state}, []),
-                    ("pmic@2", {"compatible": b"ti,tps65185\0", "status": state},
+                    ("pmic@2", pmic,
                      [("regulators", {}, [("vcom", vcom, [])])])]
     body = _node("", {}, children, strings) + struct.pack(">I", 9)
     start = 56

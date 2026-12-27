@@ -81,5 +81,7 @@ say "time is up"
 [ $MATCH = 1 ] || { report /tmp/status2.img; $B cat /tmp/status.txt; }
 # the compositor first: its end switches the panel's voltages off
 $B killall sway-glassine 2>/dev/null; $B sleep 4
+# back to bootloader mode, ready for the next start
+[ $MATCH = 1 ] && [ -x /bin/again ] && /bin/again bootloader
 $B reboot -f
 while :; do $B sleep 60; done

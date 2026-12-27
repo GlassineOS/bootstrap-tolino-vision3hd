@@ -68,6 +68,7 @@ say "system mounted"
 . /glassine/panel.sh
 if [ $MATCH = 1 ]; then panel || give_up "no panel"; else say "not the Vision 3 HD: no panel, sway without a screen"; fi
 $B cp /glassine/session.sh /glassine/authorized_keys /new/run/
+[ ! -e /glassine/release ] || : > /new/run/release
 $B chroot /new /bin/sh /run/session.sh $MATCH > /new/var/log/glassine-session-test.log 2>&1 &
 S=$!
 $B sleep $STAY

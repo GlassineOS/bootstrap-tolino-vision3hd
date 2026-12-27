@@ -87,6 +87,11 @@ class Boot(unittest.TestCase):
         with self.assertRaises(ValueError):
             boot.build_image(b"\0" * 4096, support.fdt())
 
+    def test_a_panel_without_a_voltage_needs_the_units_own(self):
+        with self.assertRaises(ValueError):
+            boot.build_image(support.zimage(), support.fdt(status="okay"))
+        boot.build_image(support.zimage(), support.fdt(status="okay", from_unit=True))
+
     def test_pack_only_refuses_a_git_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.join(tmp, "repo/.git"))

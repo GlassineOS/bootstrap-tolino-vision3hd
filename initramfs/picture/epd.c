@@ -4,7 +4,8 @@
  * TPS65185 and refuses unexpected values (MILLIVOLTS is the VCOM this unit must
  * hold; there is no default), "epd state I2CDEV" only logs them, "epd draw CARD"
  * shows one picture, "epd refresh CARD" measures single updates in several modes
- * (GlassineOS/linux include/uapi/drm/mxc_epdc_drm.h). Never writes to the TPS65185. Built against nolibc.
+ * (GlassineOS/linux include/uapi/drm/mxc_epdc_drm.h), "epd motion CARD" moves a page
+ * in several ways, to compare by eye. Never writes to the TPS65185. Built against nolibc.
  */
 #include <linux/i2c.h>
 #include <linux/i2c-dev.h>
@@ -456,6 +457,228 @@ static int refresh(const char *card)
 	return 0;
 }
 
+/* ---- a moving page: today's way, two fast modes, and strips one after the other ---- */
+
+/* the maker's file, by its frame counts: 6 drives only black <-> white, 7 four greys.
+ * They have no name in the driver's answer. */
+#define A2 6
+#define GREY4 7
+
+#define PERIOD 960	/* the page repeats after this many pixels: 20 lines of 48 */
+#define AX 160		/* the moving area, a multiple of the strips */
+#define AW 1280
+#define AY 40
+#define AH 992
+#define STRIPS 16
+#define SPEED 500	/* pixels a second, a third of the page */
+#define RUN_MS 7000
+
+static unsigned int page[2][AH][PERIOD + AW];	/* 0: grey edges, 1: black and white */
+
+/* lines of made-up letters; they run along y, so the page moves along its height when
+ * the reader is held upright */
+static void make_page(void)
+{
+	unsigned int r = 0x2545f491;
+	int l, y, i, k, x, g;
+
+	for (y = 0; y < AH; y++)
+		for (x = 0; x < PERIOD; x++)
+			page[0][y][x] = 0xffffff;
+	for (l = 0; l < PERIOD / 48; l++) {
+		for (y = 10; y < AH - 24; y += 15) {
+			r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+			if (!(r % 6))
+				continue;	/* between words */
+			for (i = 0; i < 3; i++) {
+				int up = (r >> (4 + i)) & 1;	/* a stem, or a bar across */
+				int at = i * 4;
+
+				for (k = 0; k < (up ? 24 : 10); k++)
+					for (g = 0; g < 4; g++) {
+						int px = l * 48 + 10 + (up ? k : at * 2 + g);
+						int py = y + (up ? at + g : k);
+
+						if (g == 0 || g == 3)
+							page[0][py][px] &= 0x808080;
+						else
+							page[0][py][px] = 0;
+					}
+			}
+		}
+	}
+	for (y = 0; y < AH; y++) {
+		for (x = 0; x < PERIOD; x++)
+			page[1][y][x] = (page[0][y][x] & 0xff) > 128 ? 0xffffff : 0;
+		for (i = 0; i < 2; i++)
+			for (x = PERIOD; x < PERIOD + AW; x++)
+				page[i][y][x] = page[i][y][x - PERIOD];
+	}
+}
+
+/* the page, moved by off, into the columns x .. x + w of the area */
+static void show_page(int bw, int off, int x, int w)
+{
+	int y;
+
+	for (y = 0; y < AH; y++)
+		memcpy(&fb[(AY + y) * stride + AX + x], &page[bw][y][off % PERIOD + x], w * 4);
+}
+
+static int ms_since(uint64_t t0)
+{
+	return (int)((uint32_t)((now_ns() - t0) >> 10) / 977u);	/* 1024 * 977 ns = 1 ms */
+}
+
+/* take the events that are there, or wait up to wait_ms for one; strips become free */
+static int collect(int wait_ms, unsigned int *busy, int *done)
+{
+	static uint64_t buf[128];
+	struct drm_mxc_epdc_event_done *e;
+	struct pollfd p = { .fd = fd, .events = POLLIN };
+	int n, i;
+
+	if (poll(&p, 1, wait_ms) <= 0)
+		return 0;
+	n = read(fd, buf, sizeof(buf));
+	for (i = 0; i < n; i += e->base.length) {
+		e = (void *)((char *)buf + i);
+		if (e->base.length < sizeof(e->base) ||
+		    e->base.type != DRM_MXC_EPDC_EVENT_UPDATE_DONE || e->status) {
+			say("bad event: STOP");
+			return 1;
+		}
+		outstanding--;
+		(*done)++;
+		*busy &= ~(1u << (e->cookie % STRIPS));
+	}
+	return 0;
+}
+
+/* n black squares name the run; the page stands still and clean */
+static int rest(int n, int off)
+{
+	int i;
+
+	rect(0, 0, W, H, 255);
+	for (i = 0; i < n; i++)
+		rect(50, 60 + i * 90, 110, 120 + i * 90, 0);
+	show_page(0, off, 0, AW);
+	return timed("clean page", 0, 0, W, H, GC16, FULL);
+}
+
+static int whole(const char *what, int bw, uint32_t mode)
+{
+	uint64_t t0;
+	int t, n = 0;
+
+	/* the fastest mode only leaves black and white: get there first */
+	if (bw) {
+		show_page(1, 0, 0, AW);
+		if (timed("to black and white", AX, AY, AW, AH, DU, PARTIAL))
+			return 1;
+	}
+	t0 = now_ns();
+	while ((t = ms_since(t0)) < RUN_MS) {
+		show_page(bw, t * SPEED / 1000, 0, AW);
+		if (submit(AX, AY, AW, AH, mode, PARTIAL) || drain(0))
+			return 1;
+		n++;
+	}
+	say("%s: %d pictures in %d ms", what, n, t);
+	return 0;
+}
+
+static int strips(const char *what, uint32_t mode, int tick)
+{
+	unsigned int busy = 0;
+	uint64_t t0;
+	int t, next = 0, k = 0, n = 0, late = 0, done = 0, w = AW / STRIPS;
+
+	show_page(1, 0, 0, AW);
+	if (timed("to black and white", AX, AY, AW, AH, DU, PARTIAL))
+		return 1;
+	/* the strip is told by the cookie */
+	cookie = (cookie / STRIPS + 1) * STRIPS;
+	t0 = now_ns();
+	while ((t = ms_since(t0)) < RUN_MS) {
+		if (t < next) {
+			if (collect(next - t, &busy, &done))
+				return 1;
+			continue;
+		}
+		if (busy & (1u << k)) {		/* still being driven */
+			late++;
+			if (collect(20, &busy, &done))
+				return 1;
+			continue;
+		}
+		show_page(1, t * SPEED / 1000, k * w, w);
+		cookie = (cookie / STRIPS + 1) * STRIPS + k - 1;
+		if (submit(AX + k * w, AY, w, AH, mode, PARTIAL))
+			return 1;
+		busy |= 1u << k;
+		n++;
+		k = (k + 7) % STRIPS;		/* neighbours far apart in time */
+		next = t + tick;
+		if (collect(0, &busy, &done))
+			return 1;
+	}
+	say("%s: %d strips in %d ms, %d waits, %d done", what, n, t, late, done);
+	return drain(0);
+}
+
+static int letters(const char *what, uint32_t mode, int y)
+{
+	int i;
+
+	for (i = 0; i < 12; i++) {
+		rect(200 + i * 40, y, 226 + i * 40, y + 50, 0);
+		if (timed(what, 200 + i * 40, y, 26, 50, mode, PARTIAL))
+			return 1;
+		usleep(60000);
+	}
+	return 0;
+}
+
+static int motion(const char *card)
+{
+	int round;
+
+	if (start(card))
+		return 1;
+	IO(DRM_IOCTL_MXC_EPDC_QUERY, &q);
+	say("query: %d running, %d modes, temperature range %d", q.max_running,
+	    q.num_waveform_modes, q.temperature_index);
+	if (q.version != 1 || q.width != W || q.height != H ||
+	    q.num_waveform_modes != 8 || q.max_running < STRIPS ||
+	    q.waveform_init != 0 || q.waveform_du != 1 || q.waveform_gc16 != 2) {
+		say("unexpected answer: STOP");
+		return 1;
+	}
+	make_page();
+	say("part 1: how long a letter takes");
+	if (letters("letter, fast", DU, 200) || letters("letter, fastest", A2, 400) ||
+	    letters("letter, four greys", GREY4, 600))
+		return 1;
+	for (round = 1; round <= 2; round++) {
+		say("part 2, round %d", round);
+		if (rest(1, 0) || sleep(2) || whole("1 the driver's choice", 0, AUTO) ||
+		    rest(2, 0) || sleep(2) || whole("2 fast", 1, DU) ||
+		    rest(3, 0) || sleep(2) || whole("3 fastest", 1, A2) ||
+		    rest(4, 0) || sleep(2) || strips("4 fastest, strips", A2, 10))
+			return 1;
+		if (rest(0, 0))
+			return 1;
+		sleep(3);
+	}
+	if (stop())
+		return 1;
+	sleep(6);
+	say("motion test: all parts done");
+	return 0;
+}
+
 /* digits only; 0 for anything else */
 static int millivolts(const char *s)
 {
@@ -482,6 +705,8 @@ int main(int argc, char **argv)
 		return draw(argv[2]);
 	if (argc == 3 && !strcmp(argv[1], "refresh"))
 		return refresh(argv[2]);
-	say("usage: epd check I2CDEV MILLIVOLTS, epd state I2CDEV, epd draw|refresh CARD");
+	if (argc == 3 && !strcmp(argv[1], "motion"))
+		return motion(argv[2]);
+	say("usage: epd check I2CDEV MILLIVOLTS, epd state I2CDEV, epd draw|refresh|motion CARD");
 	return 2;
 }

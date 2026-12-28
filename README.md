@@ -187,6 +187,12 @@ shows the picture, small squares with pauses between them, a full refresh of one
 30 boxes as if typed and many overlapping rectangles. At the end three blocks remain:
 black, dark grey and light grey. The times are in the second report.
 
+To see how the panel copes with motion, build `motion` the same way. After a few boxes in
+the fast modes it moves a page of made-up text for seven seconds in four ways, twice. Black
+squares beside the page tell which: one, the controller picks the mode, with grey edges;
+two, its fast black and white mode (DU); three, the fastest one in the maker's file (mode
+6); four, the same in 16 strips that start one after another. Not yet run on a reader.
+
 Before it draws, the start script refuses unless the voltage that the power chip
 holds is the one in your backup, the chip's other settings are the expected ones,
 the temperature is between 10 and 40 degrees and the board is this model. A first

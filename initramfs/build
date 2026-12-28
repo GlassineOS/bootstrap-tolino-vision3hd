@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Build the "first", "picture", "refresh" or "restart" kernel from a Linux tree you supply.
+"""Build the "first", "picture", "refresh", "motion" or "restart" kernel from a Linux tree you supply.
 
 The tree is GlassineOS/linux, branch glassine/imx6sl-7.1, clean (never built in
-place). The results of "picture" and "refresh" hold your own waveform: keep it private.
+place). The results of "picture", "refresh" and "motion" hold your own waveform: keep it private.
 """
 import argparse
 import gzip
@@ -82,7 +82,7 @@ def instantiate(name, out, busybox):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("what", choices=("first", "picture", "refresh", "restart"))
+    ap.add_argument("what", choices=("first", "picture", "refresh", "motion", "restart"))
     ap.add_argument("--kernel", required=True, help="the Linux source tree")
     ap.add_argument("--config", required=True, help="the base kernel configuration")
     ap.add_argument("--extra-config", help="more kernel settings, such as debugging")
@@ -101,7 +101,7 @@ def main(argv=None):
     tolinolib.refuse_in_git(out)
     if any(c.isspace() for c in out + HERE):
         raise SystemExit("paths with spaces do not work in kernel list files")
-    picture = args.what in ("picture", "refresh")
+    picture = args.what in ("picture", "refresh", "motion")
     if args.separate and picture:
         raise SystemExit("refused: --separate is for first and restart")
     panel = waveform = None
@@ -166,7 +166,7 @@ def main(argv=None):
         with open(os.path.join(out, "panel"), "w") as f:
             f.write("".join(f"{k} {panel[k]}\n" for k in tolinolib.PANEL_KEYS))
         with open(os.path.join(out, "what"), "w") as f:
-            f.write("refresh\n" if args.what == "refresh" else "draw\n")
+            f.write("draw\n" if args.what == "picture" else args.what + "\n")
         with open(os.path.join(out, "epdc.fw"), "wb") as f:
             f.write(waveform)
         # the initramfs inside zImage holds the modules, so they are built first
